@@ -1,0 +1,11 @@
+{
+  "name": "shared-canvas-participant-tests",
+  "private": true,
+  "scripts": {
+    "test:collision": "node --test tests/game_collision.test.js",
+    "test:participant-flow": "playwright test tests/participant-flow.spec.js"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.55.0"
+  }
+}
