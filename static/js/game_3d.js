@@ -189,18 +189,16 @@
   }
 
   root.Game3D = {
-    start: function startGame3D(cfg) {
+    start: function startGame3D(cfg, transport) {
       var isLobby = cfg.mode === "lobby";
       var isTutorial = cfg.mode === "tutorial";
+      var isPreview = cfg.mode === "preview";
       var experimentCondition = String(cfg.experiment_condition || "live");
       var usesReplayCars = !isLobby && !isTutorial && experimentCondition === "social";
       var usesLivePeers = !isLobby && !isTutorial && experimentCondition === "live";
-      var participantId = String(
-        cfg.participant_id ||
-        (psynet.session && psynet.session.participant_id) ||
-        ""
-      );
+      var participantId = String(cfg.participant_id ?? "");
       var canvas = document.getElementById("game-canvas");
+      canvas.dataset.worldId = cfg.world_id || "";
       var waitingOverlay = document.getElementById("waiting-overlay");
       var overviewCanvas = document.getElementById("overview-map");
       var overviewZoomIn = document.getElementById("overview-zoom-in");
@@ -244,10 +242,10 @@
         root.matchMedia &&
         root.matchMedia("(prefers-reduced-motion: reduce)").matches
       );
-      var serverStartedAt = null;
-      var gameEndsAt = null;
+      var previewStartedAt = performance.now() - Number(cfg.visualization_game_ms || 0);
       var collectedCoinIds = [];
-      var pendingCollectionIds = {};
+      var pendingCollectionIds = new Map();
+      var sawView = false;
       var keys = {};
       var driveKeys = {
         ArrowLeft: true,
@@ -275,8 +273,8 @@
         },
         cfg.initial_player || {}
       );
-      own.heading = headingFromVelocity(own.vx, own.vy, 0);
-      own.speed = Math.hypot(Number(own.vx) || 0, Number(own.vy) || 0);
+      own.heading = cfg.initial_player?.heading ?? headingFromVelocity(own.vx, own.vy, 0);
+      own.speed = cfg.initial_player?.speed ?? Math.hypot(Number(own.vx) || 0, Number(own.vy) || 0);
       tutorialLastMovementPosition = { x: own.x, y: own.y };
       var bonus = 0;
       var displayedBonus = 0;
@@ -285,7 +283,8 @@
       var coinFallAudio = null;
       var lastDrawAt = performance.now();
       var submitted = false;
-      var gameStarted = isLobby || isTutorial;
+      var gameStarted = isLobby || isTutorial || isPreview;
+      canvas.dataset.gameStarted = String(gameStarted);
       var renderer = null;
       var scene = null;
       var camera = null;
@@ -311,7 +310,8 @@
       Object.keys(initialPlayers).forEach(function (id) {
         players[String(id)] = Object.assign({}, initialPlayers[id], {
           received_at: performance.now(),
-          heading: headingFromVelocity(initialPlayers[id].vx, initialPlayers[id].vy, 0),
+          heading: initialPlayers[id].heading ??
+            headingFromVelocity(initialPlayers[id].vx, initialPlayers[id].vy, 0),
         });
       });
       players[participantId] = Object.assign({}, own);
@@ -632,15 +632,13 @@
       }
 
       function gameTime(now) {
-        if (serverStartedAt == null) return 0;
-        return Math.min(cfg.trial_seconds * 1000, Math.max(0, now - serverStartedAt));
+        var elapsed = isPreview ? now - previewStartedAt : (transport?.gameTime?.() ?? 0) * 1000;
+        return Math.min(cfg.trial_seconds * 1000, Math.max(0, elapsed));
       }
 
       function updateCountdown(now) {
         if (!gameTimeLeft || isTutorial) return;
-        var remainingSeconds = gameEndsAt == null
-          ? Math.max(0, Math.ceil(Number(cfg.trial_seconds || 0)))
-          : Math.max(0, Math.ceil((gameEndsAt - now) / 1000));
+        var remainingSeconds = Math.max(0, Math.ceil(Number(cfg.trial_seconds || 0) - gameTime(now) / 1000));
         var minutes = Math.floor(remainingSeconds / 60);
         var seconds = remainingSeconds % 60;
         gameTimeLeft.textContent =
@@ -692,34 +690,6 @@
           } else {
             waitingOverlay.textContent = "Starting your airdrop session...";
           }
-        }
-      }
-
-      function applyServerStartTime(serverStartRaw, now, allowLargeJump) {
-        if (!serverStartRaw) return;
-        if (serverStartedAt != null && !allowLargeJump) return;
-        var serverStartMs = Date.parse(serverStartRaw);
-        var trialMs = Number(cfg.trial_seconds || 0) * 1000;
-        if (Number.isFinite(serverStartMs)) {
-          var elapsed = Math.max(0, Date.now() - serverStartMs);
-          if (trialMs > 0 && elapsed > trialMs + 2000) {
-            serverStartedAt = now;
-          } else {
-            serverStartedAt = now - elapsed;
-          }
-        } else {
-          serverStartedAt = now;
-        }
-        var startingNow = !gameStarted;
-        gameStarted = true;
-        gameEndsAt = serverStartedAt + trialMs;
-        lastDrawAt = now;
-        stormCursor = 0;
-        activePotential = [];
-        lastPotentialTime = 0;
-        updateWaitingOverlay();
-        if (startingNow && !isLobby && !isTutorial) {
-          playSessionStartSound();
         }
       }
 
@@ -783,11 +753,8 @@
 
       function wsSend(payload) {
         if (submitted || isTutorial) return;
-        var type = payload.type;
-        if (!type) return;
-        var message = Object.assign({}, payload);
-        delete message.type;
-        psynet.websocket.send(type, message);
+        var { type, ...message } = payload;
+        return transport?.send(type, message);
       }
 
       function renderBonus(value) {
@@ -890,63 +857,48 @@
         }
       }
 
-      function applySnapshot(msg) {
-        var state = msg.state || {};
-        var now = performance.now();
-        timing = msg.timing || timing;
-        if (state.server_start_time) {
-          timing.server_start_time = state.server_start_time;
+      function applyView(view, playing, ended) {
+        var ids = view.collected_coin_ids;
+        ids.forEach(function (id) { pendingCollectionIds.delete(id); });
+        if (sawView && ids.length > collectedCoinIds.length && !ended) {
+          playCoinFallSound();
+          animateBonus(view.bonus);
+        } else if (bonus !== view.bonus) {
+          updateBonus(view.bonus);
         }
-        var bonuses = state.bonuses || {};
-        updateBonus(bonuses[participantId] || 0);
-        collectedCoinIds = (state.collected_coins || [])
-          .filter(function (collection) {
-            return String(collection.participant_id) === participantId;
-          })
-          .map(function (collection) {
-            return String(collection.coin_id);
-          });
-        if (msg.started) {
-          applyServerStartTime(timing.server_start_time, now, true);
+        collectedCoinIds = ids;
+        sawView = true;
+        if (usesLivePeers) applyPeerPoses(view.players);
+        if (!gameStarted && playing) {
+          gameStarted = true;
+          canvas.dataset.gameStarted = "true";
+          lastDrawAt = performance.now();
+          playSessionStartSound();
         }
-        if (!mapCamera.initialized) {
-          updateMapCameraForPlayer(own);
-        }
-        updateWaitingOverlay(msg.ready_participant_ids || []);
+        if (ended) finish();
+        else updateWaitingOverlay(view.psynet?.ready);
       }
 
       function applyPosition(player) {
         var id = String(player.participant_id);
         if (id === participantId) return;
+        if (player.revision != null && players[id]?.revision === player.revision) return;
         var next = Object.assign({}, players[id] || {}, player, {
           received_at: performance.now(),
         });
-        next.heading = headingFromVelocity(next.vx, next.vy, next.heading || 0);
+        next.heading = player.heading ?? headingFromVelocity(next.vx, next.vy, next.heading || 0);
         players[id] = next;
       }
 
-      function applyCollection(msg) {
-        var collection = msg.collection || {};
-        var targetId = String(collection.target_id || collection.coin_id || "");
-        if (targetId) delete pendingCollectionIds[targetId];
-        if (String(collection.participant_id) === participantId) {
-          if (targetId && collectedCoinIds.indexOf(targetId) < 0) {
-            collectedCoinIds.push(targetId);
-          }
-          var bonuses = msg.bonuses || {};
-          var nextBonus = bonuses[participantId] != null
-            ? bonuses[participantId]
-            : bonus + Number(cfg.coin_bonus || 0);
-          playCoinFallSound();
-          animateBonus(nextBonus);
-        } else if (msg.bonuses) {
-          updateBonus(msg.bonuses[participantId] || bonus);
-        }
+      function applyPeerPoses(poses) {
+        syncWaiters(Object.keys(poses));
+        Object.values(poses).forEach(applyPosition);
       }
 
-      function handleCollectRejected(msg) {
-        if (msg.coin_id) delete pendingCollectionIds[msg.coin_id];
-        return msg;
+      function collectRejected(number) {
+        for (var pending of pendingCollectionIds.values()) {
+          if (pending.number === number) pending.expires = Math.min(pending.expires, performance.now() + 200);
+        }
       }
 
       function integrateOwnPlayer(now) {
@@ -1338,16 +1290,15 @@
       }
 
       function checkRewardCollections(t, now) {
-        if (isTutorial) return;
+        if (!transport || submitted) return;
         rewardEvents.forEach(function (event) {
           var eventId = String(event.id);
-          if (pendingCollectionIds[eventId]) return;
+          if (pendingCollectionIds.get(eventId)?.expires > now) return;
           if (collectedCoinIds.indexOf(eventId) >= 0) return;
           if (Number(event.start_ms) > t || Number(event.end_ms) < t) return;
           var collectRadius = Number(event.radius || cfg.coin_radius);
           if (distanceToRewardEvent(event) > collectRadius) return;
-          pendingCollectionIds[eventId] = true;
-          wsSend({
+          var number = wsSend({
             type: "collect",
             coin_id: eventId,
             x: own.x,
@@ -1355,6 +1306,7 @@
             client_time: now,
             game_time_ms: t,
           });
+          pendingCollectionIds.set(eventId, { number: number, expires: now + 1500 });
         });
       }
 
@@ -1655,6 +1607,10 @@
       }
 
       function updateCars(now) {
+        canvas.dataset.peerCount = String(
+          Object.keys(players).filter(function (id) { return id !== participantId; }).length +
+          Object.keys(replayPlayers).length
+        );
         Object.keys(players).forEach(function (id) {
           var isOwn = id === participantId;
           var player = isOwn ? own : renderedPlayer(players[id], now);
@@ -2198,66 +2154,19 @@
       }
 
       function sendPosition() {
-        if (!gameStarted || isTutorial) return;
+        if (!gameStarted || !transport || submitted) return;
         var now = performance.now();
-        if (isLobby) {
-          wsSend({
-            type: "lobby_position",
-            x: own.x,
-            y: own.y,
-            vx: own.vx,
-            vy: own.vy,
-            client_time: now,
-          });
-          return;
-        }
         wsSend({
           type: "position",
           x: own.x,
           y: own.y,
           vx: own.vx,
           vy: own.vy,
+          heading: own.heading,
+          speed: own.speed,
           client_time: now,
           game_time_ms: gameTime(now),
         });
-      }
-
-      function lobbyUniqueId() {
-        return String(
-          psynet.uniqueId ||
-          (window.psynetTemplateData && psynetTemplateData.uniqueId) ||
-          ""
-        );
-      }
-
-      function leaveLobby() {
-        if (submitted || !psynet.pageReady) return;
-        submitted = true;
-        Promise.resolve(psynet.nextPage())
-          .then(function (passedValidation) {
-            if (!passedValidation) submitted = false;
-          })
-          .catch(function () {
-            submitted = false;
-          });
-      }
-
-      function pollLobbyRelease() {
-        if (!isLobby || submitted) return;
-        var uniqueId = lobbyUniqueId();
-        if (!uniqueId) return;
-        var params = new URLSearchParams({
-          participant_id: participantId,
-          unique_id: uniqueId,
-        });
-        fetch("/lobby/waiting?" + params.toString(), { credentials: "same-origin" })
-          .then(function (response) { return response.json(); })
-          .then(function (data) {
-            if (data && data.status === "success" && data.waiting === false) {
-              leaveLobby();
-            }
-          })
-          .catch(function () {});
       }
 
       function stopLoops() {
@@ -2270,14 +2179,6 @@
           clearInterval(sendInterval);
           sendInterval = null;
         }
-        if (completionInterval != null) {
-          clearInterval(completionInterval);
-          completionInterval = null;
-        }
-        if (pollInterval != null) {
-          clearInterval(pollInterval);
-          pollInterval = null;
-        }
       }
 
       function showFinishingOverlay() {
@@ -2288,18 +2189,17 @@
           : "Finishing...";
       }
 
-      function submitFinalAnswer() {
+      function finish() {
         if (submitted) return;
         submitted = true;
+        gameStarted = false;
+        canvas.dataset.gameStarted = "false";
+        if (gameTimeLeft && !isLobby) {
+          gameTimeLeft.textContent = "00:00";
+          gameTimeLeft.dateTime = "PT0S";
+        }
         stopLoops();
         showFinishingOverlay();
-        psynet.nextPage({
-          completed_live_canvas_browser: true,
-          client_collected_coin_ids: collectedCoinIds,
-          client_coin_bonus: bonus,
-          client_final_position: { x: own.x, y: own.y, vx: own.vx, vy: own.vy },
-          world_id: cfg.world_id,
-        });
       }
 
       function focusCanvas() {
@@ -2442,69 +2342,33 @@
       psynet.addPageEventListener(window, "resize", layoutRenderer);
       focusCanvas();
 
-      var unsubscribeHandlers = [];
-      if (isTutorial) {
-        // Tutorial state is deliberately local: it neither joins nor mutates a live session.
-      } else if (isLobby) {
-        unsubscribeHandlers.push(
-          psynet.websocket.handle("lobby_position_update", function (msg) {
-            if (msg.waiter_ids) syncWaiters(msg.waiter_ids);
-            if (msg.player) applyPosition(msg.player);
-          })
-        );
-      } else {
-        unsubscribeHandlers.push(
-          psynet.session.onFreshState(applySnapshot),
-          psynet.session.onEnd(submitFinalAnswer),
-          psynet.websocket.handle("coin_collected", function (msg) {
-            applyCollection(msg);
-          }),
-          psynet.websocket.handle("collect_rejected", function (msg) {
-            handleCollectRejected(msg);
-          })
-        );
-        if (usesLivePeers) {
-          unsubscribeHandlers.push(
-            psynet.websocket.handle("position_update", function (msg) {
-              applyPosition(msg.player);
-            })
-          );
-        }
-        psynet.session.ready();
-      }
-
       var drawHandle = null;
       var sendInterval = null;
-      var completionInterval = null;
-      var pollInterval = null;
       function loop() {
         tick(performance.now());
-        drawHandle = window.requestAnimationFrame(loop);
+        if (!submitted || isTutorial) drawHandle = window.requestAnimationFrame(loop);
       }
       drawHandle = window.requestAnimationFrame(loop);
-      sendInterval = isTutorial ? null : setInterval(sendPosition, cfg.send_interval_ms);
-      completionInterval = (isLobby || isTutorial) ? null : setInterval(function () {
-        if (gameEndsAt != null && performance.now() >= gameEndsAt) submitFinalAnswer();
-      }, 200);
-      pollInterval = isLobby ? setInterval(pollLobbyRelease, 1000) : null;
-      if (isLobby) pollLobbyRelease();
+      sendInterval = transport ? setInterval(sendPosition, cfg.send_interval_ms) : null;
 
       var cleanedUp = false;
       function cleanup() {
         if (cleanedUp) return;
         cleanedUp = true;
         stopLoops();
-        unsubscribeHandlers.forEach(function (unsubscribe) {
-          if (typeof unsubscribe === "function") unsubscribe();
-        });
         if (coinFallAudio) {
           coinFallAudio.pause();
           coinFallAudio.currentTime = 0;
         }
-        if (renderer) renderer.dispose();
+        scene.traverse(function (object) {
+          object.geometry?.dispose();
+          var materials = Array.isArray(object.material) ? object.material : [object.material];
+          materials.forEach(function (material) { material?.dispose(); });
+        });
+        renderer.dispose();
       }
 
-      psynet.addPageCleanupCallback(cleanup);
+      return { applyView, applyPeerPoses, collectRejected, cleanup, finish };
     },
   };
 })(window);

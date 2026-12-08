@@ -5,6 +5,10 @@
 #timeline-header {
   display: none !important;
 }
+#prompt-text:has([data-live-game] .canvas-shell) {
+  /* The native Live Games page puts the canvas in a prose-width prompt. */
+  max-width: none;
+}
 .canvas-shell {
   max-width: 1040px;
   margin: 0 auto;
@@ -18,7 +22,7 @@
   box-sizing: border-box;
   display: flex;
   align-items: stretch;
-  width: min(1000px, 96vw);
+  width: min(1000px, 100%);
   min-height: 3.4rem;
   margin: 0 auto 0.6rem;
   overflow: hidden;
@@ -210,7 +214,7 @@
 }
 .tutorial-panel {
   box-sizing: border-box;
-  width: min(1000px, 96vw);
+  width: min(1000px, 100%);
   height: 9.25rem;
   margin: 0 auto 0.6rem;
   overflow-y: auto;
@@ -408,7 +412,11 @@
 .canvas-stage {
   position: relative;
   display: inline-block;
-  width: min(1000px, 96vw);
+  width: min(1000px, 100%, max(520px, (100dvh - 17rem) * 16 / 9));
+}
+.tutorial-shell .canvas-stage {
+  /* PsyNet's timeline padding, tutorial panel and legends also need room. */
+  width: min(1000px, 100%, max(520px, (100dvh - 24rem) * 16 / 9));
 }
 .speed-gauge {
   position: absolute;

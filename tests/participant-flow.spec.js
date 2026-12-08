@@ -3,10 +3,13 @@ const { expect, test } = require("@playwright/test");
 const adUrl =
   process.env.PSYNET_AD_URL ||
   "http://127.0.0.1:5000/ad?generate_tokens=true&recruiter=hotair";
+const runRoundTests = process.env.SHARED_CANVAS_E2E === "1";
+const condition = process.env.SHARED_CANVAS_CONDITION || "social";
+const viewport = { width: 1280, height: 720 };
 
-async function assertPageLayout(page, label) {
+async function assertPageLayout(page, label, selectors = ["#tutorial-panel", "#game-canvas"]) {
   await page.mouse.move(0, 0).catch(() => {});
-  const violations = await page.evaluate(async () => {
+  const violations = await page.evaluate(async (visibleSelectors) => {
     if (window.psynetLayout?.check) {
       return await window.psynetLayout.check();
     }
@@ -14,7 +17,7 @@ async function assertPageLayout(page, label) {
     if (document.documentElement.scrollWidth > document.documentElement.clientWidth) {
       output.push("horizontal page overflow");
     }
-    for (const selector of ["#tutorial-panel", "#game-canvas"]) {
+    for (const selector of visibleSelectors) {
       const element = document.querySelector(selector);
       const rect = element?.getBoundingClientRect();
       if (!rect || rect.width <= 0 || rect.height <= 0) {
@@ -22,31 +25,38 @@ async function assertPageLayout(page, label) {
       }
     }
     return output;
-  });
+  }, selectors);
   expect(violations, label).toEqual([]);
 }
 
 async function enterTutorial(page) {
   await page.goto(adUrl);
-  const beginButton = page.locator("#begin-button");
-  if (await beginButton.isVisible({ timeout: 10_000 }).catch(() => false)) {
-    await beginButton.click();
-  }
-  const consentButton = page.locator("#consent");
-  if (await consentButton.isVisible({ timeout: 10_000 }).catch(() => false)) {
-    await consentButton.click();
-  }
+  const beginButton = page.locator("#begin-button:visible");
+  const consentButton = page.locator("#consent:visible");
+  const intro = page.getByRole("heading", { name: "Airdrop collection game" });
   const panel = page.locator("#tutorial-panel");
+  const afterGateway = consentButton.or(intro).or(panel);
+  await expect(beginButton.or(afterGateway).first()).toBeVisible({ timeout: 60_000 });
+  if (await beginButton.isVisible()) {
+    await beginButton.click();
+    await expect(afterGateway.first()).toBeVisible({ timeout: 60_000 });
+  }
+  if (await consentButton.isVisible()) {
+    await consentButton.click();
+    await expect(intro.or(panel).first()).toBeVisible({ timeout: 60_000 });
+  }
+  if (await intro.isVisible()) {
+    await page.locator("#next-button").click({ timeout: 20_000 });
+  }
   await expect(panel).toHaveAttribute("data-step", "movement", { timeout: 60_000 });
   return panel;
 }
 
-test("guided tutorial teaches movement, airdrops, map cues, and condition-specific cars", async ({
-  page,
-}) => {
-  test.setTimeout(180_000);
-  await page.setViewportSize({ width: 1280, height: 720 });
+async function driveTutorial(page, expectedCondition) {
   const panel = await enterTutorial(page);
+  if (expectedCondition) {
+    await expect(panel).toHaveAttribute("data-condition", expectedCondition);
+  }
   const canvas = page.locator("#game-canvas");
   const overview = page.locator("#overview-map");
   const sightingScale = page.locator("#tutorial-sighting-scale");
@@ -178,4 +188,305 @@ test("guided tutorial teaches movement, airdrops, map cues, and condition-specif
   }
 
   await expect(panel).toBeHidden({ timeout: 30_000 });
+}
+
+test("guided tutorial teaches movement, airdrops, map cues, and condition-specific cars", async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
+  await page.setViewportSize(viewport);
+  await driveTutorial(page);
+});
+
+const nextButton = (page) => page.locator("#next-button");
+const gameCanvas = (page) => page.locator('#game-canvas[aria-label="3D airdrop driving area"]');
+const readyPrompt = (page) => page.getByText("Click Next when you are ready", { exact: true });
+const stepTimeout = 30_000;
+const roundTimeout = 6 * 60_000;
+
+function isPostTo(request, path) {
+  return request.method() === "POST" && new URL(request.url()).pathname === path;
+}
+
+async function leaveTutorial(page) {
+  await expect(page.getByRole("heading", { name: "Tutorial finished" })).toBeVisible({
+    timeout: stepTimeout,
+  });
+  await nextButton(page).click({ timeout: stepTimeout });
+}
+
+async function waitForReady(page) {
+  await expect(readyPrompt(page)).toBeVisible({ timeout: stepTimeout });
+  await expect(nextButton(page)).toBeEnabled({ timeout: stepTimeout });
+}
+
+async function driveForward(page, until) {
+  await page.keyboard.down("ArrowUp");
+  try {
+    return await until();
+  } finally {
+    await page.keyboard.up("ArrowUp");
+  }
+}
+
+function waitForPresence(page, matchesPose = () => true) {
+  return page.waitForResponse((response) => {
+    const request = response.request();
+    return response.ok() && isPostTo(request, "/lobby/presence") &&
+      matchesPose(request.postDataJSON());
+  }, { timeout: stepTimeout });
+}
+
+async function exerciseLobby(page) {
+  // Only the first arrival must see the lobby; the final arrival may be released
+  // by SimpleGrouper before it can send a presence update of its own.
+  const [presence] = await Promise.all([waitForPresence(page), leaveTutorial(page)]);
+  expect(await presence.json()).toEqual({ active: true, peers: {} });
+  const lobby = page.locator('#game-canvas[aria-label="3D waiting room"]');
+  await expect(lobby).toBeVisible();
+  await lobby.focus();
+  const moving = await driveForward(page, () =>
+    waitForPresence(page, ({ pose }) => Math.hypot(pose.vx, pose.vy) > 0)
+  );
+  expect(await moving.json()).toMatchObject({ active: true });
+}
+
+async function roundState(page) {
+  return page.evaluate(() => {
+    const probe = window.__sharedCanvasRound;
+    if (!probe) return null;
+    const { game, view } = probe;
+    return {
+      time: game.gameTime(),
+      playing: game.playing,
+      seat: String(game.player),
+      view,
+    };
+  });
+}
+
+async function waitForRound(page, peers, previousWorld) {
+  const canvas = gameCanvas(page);
+  await expect(canvas).toHaveAttribute("data-game-started", "true", { timeout: stepTimeout });
+  await expect(canvas).toHaveAttribute("data-world-id", /.+/);
+  const world = await canvas.getAttribute("data-world-id");
+  expect(world).not.toBe(previousWorld);
+
+  // Observe the normal server views without replacing the renderer subscription.
+  await page.evaluate((worldId) => {
+    const game = window.psynet.liveGame;
+    const probe = { game, view: null };
+    window.__sharedCanvasRound = probe;
+    game.onChange((view) => {
+      probe.view = view;
+    });
+    game.onEnded(() => {
+      if (window.__sharedCanvasRound === probe) {
+        sessionStorage.setItem("shared-canvas-e2e-ended", worldId);
+      }
+    });
+  }, world);
+  // The renderer counts visible replay cars too; in social mode the native
+  // player list below is what should have no live peers.
+  if (condition !== "social") {
+    await expect(canvas).toHaveAttribute("data-peer-count", String(peers), { timeout: stepTimeout });
+  }
+  await expect.poll(() => roundState(page), { timeout: stepTimeout }).toMatchObject({
+    playing: true,
+    time: expect.any(Number),
+    view: { world_id: world, players: expect.any(Object) },
+  });
+  const state = await roundState(page);
+  expect(Object.keys(state.view.players)).toHaveLength(peers + 1);
+  expect(state.view.players).toHaveProperty(state.seat);
+  for (const pose of Object.values(state.view.players)) {
+    expect(pose).toMatchObject({
+      x: expect.any(Number),
+      y: expect.any(Number),
+      vx: expect.any(Number),
+      vy: expect.any(Number),
+      color: expect.any(String),
+      label: expect.any(String),
+      revision: expect.any(Number),
+    });
+  }
+  await assertPageLayout(page, `scored world ${world}`, ["#game-canvas"]);
+  return state.view;
+}
+
+const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+
+async function witnessDriving(driver, observer) {
+  const { seat } = await roundState(driver);
+  const { view: before } = await roundState(observer);
+  const prior = before.players[seat];
+  await driver.bringToFront();
+  await gameCanvas(driver).focus();
+  await driveForward(driver, async () => {
+    await expect.poll(async () => {
+      const { view } = await roundState(observer);
+      const pose = view.players[seat];
+      return pose.revision > prior.revision && distance(pose, prior) > 2;
+    }, { message: "Observer receives a revised, displaced driver pose", timeout: 15_000 })
+      .toBe(true);
+  });
+  return seat;
+}
+
+async function startPair(first, second, previousWorld) {
+  await Promise.all([waitForReady(first), waitForReady(second)]);
+  await Promise.all([
+    first.waitForResponse(
+      (response) => response.ok() && isPostTo(response.request(), "/response"),
+      { timeout: stepTimeout }
+    ),
+    nextButton(first).click(),
+  ]);
+  await expect(readyPrompt(second)).toBeVisible();
+  await expect(first.locator('#game-canvas[data-game-started="true"]')).toHaveCount(0);
+  await nextButton(second).click();
+
+  const [firstView, secondView] = await Promise.all([
+    waitForRound(first, 1, previousWorld),
+    waitForRound(second, 1, previousWorld),
+  ]);
+  expect(secondView.world_id).toBe(firstView.world_id);
+  expect(Object.keys(secondView.players).sort()).toEqual(Object.keys(firstView.players).sort());
+  expect((await roundState(first)).seat).not.toBe((await roundState(second)).seat);
+  return firstView;
+}
+
+async function waitForFeedback(page, world) {
+  const result = page.getByRole("heading", { name: /^Navigation (complete|ended)$/ });
+  await expect(result).toBeVisible({
+    timeout: roundTimeout,
+  });
+  await expect(result).toHaveText("Navigation complete");
+  expect(await page.evaluate(() => sessionStorage.getItem("shared-canvas-e2e-ended"))).toBe(world);
+  const bonus = page.getByText(/^Your airdrop bonus is \$\d+\.\d{2}\.$/);
+  await expect(bonus).toBeVisible();
+  return bonus;
+}
+
+test.describe("Shared Canvas v2 rounds", () => {
+  test.skip(!runRoundTests, "Set SHARED_CANVAS_E2E=1 to run multi-minute rounds.");
+  if (runRoundTests && !["live", "social", "asocial"].includes(condition)) {
+    throw new Error(`Unknown SHARED_CANVAS_CONDITION: ${condition}`);
+  }
+
+  const pairTest = condition === "live" ? test : test.skip;
+  pairTest("live pair exchanges poses, resumes, and plays consecutive worlds", async ({ browser }) => {
+    test.setTimeout(16 * 60_000);
+    const firstContext = await browser.newContext({ viewport });
+    const secondContext = await browser.newContext({ viewport });
+    try {
+      const first = await firstContext.newPage();
+      const second = await secondContext.newPage();
+      await first.bringToFront();
+      await driveTutorial(first, "live");
+      await second.bringToFront();
+      await driveTutorial(second, "live");
+      const participantId = (page) => page.evaluate(() => window.psynet.participantId);
+      const ids = await Promise.all([participantId(first), participantId(second)]);
+      expect(ids[0]).toBeDefined();
+      expect(ids[1]).toBeDefined();
+      expect(ids[1]).not.toBe(ids[0]);
+
+      await test.step("Drive in the lobby and match through native release", async () => {
+        await first.bringToFront();
+        await exerciseLobby(first);
+        await leaveTutorial(second);
+      });
+      const firstView = await test.step("Wait for both drivers to be ready", () =>
+        startPair(first, second)
+      );
+      const firstSeat = await test.step("Exchange revised poses in both directions", async () => {
+        const seat = await witnessDriving(first, second);
+        await witnessDriving(second, first);
+        return seat;
+      });
+
+      await test.step("Reload during play and receive further peer movement", async () => {
+        await expect.poll(async () => (await roundState(first)).time).toBeGreaterThan(3);
+        const before = await roundState(first);
+        await first.reload();
+        const resumed = await waitForRound(first, 1);
+        expect(resumed.world_id).toBe(firstView.world_id);
+        expect(await participantId(first)).toBe(ids[0]);
+        const { seat, time } = await roundState(first);
+        expect(seat).toBe(firstSeat);
+        expect(time).toBeGreaterThanOrEqual(before.time);
+        expect(resumed.players[firstSeat].revision).toBeGreaterThanOrEqual(
+          before.view.players[firstSeat].revision
+        );
+        expect(distance(resumed.players[firstSeat], firstView.players[firstSeat])).toBeGreaterThan(2);
+        expect(resumed.collected_coin_ids).toEqual(expect.arrayContaining(before.view.collected_coin_ids));
+        expect(resumed.bonus).toBeGreaterThanOrEqual(before.view.bonus);
+        await witnessDriving(second, first);
+      });
+
+      await test.step("Reload completed feedback without resubmitting the round", async () => {
+        const [bonus] = await Promise.all([
+          waitForFeedback(first, firstView.world_id),
+          waitForFeedback(second, firstView.world_id),
+        ]);
+        const savedBonus = await bonus.textContent();
+        const posts = [];
+        const record = (request) => {
+          if (isPostTo(request, "/response")) posts.push(request);
+        };
+        first.on("request", record);
+        try {
+          await first.reload();
+          await expect(first.getByRole("heading", { name: "Navigation complete" })).toBeVisible();
+          await expect(bonus).toHaveText(savedBonus);
+          expect(posts).toHaveLength(0);
+        } finally {
+          first.off("request", record);
+        }
+      });
+
+      await test.step("Start a different world and complete it with the same pair", async () => {
+        await Promise.all([nextButton(first).click(), nextButton(second).click()]);
+        const secondView = await startPair(first, second, firstView.world_id);
+        expect(await Promise.all([participantId(first), participantId(second)])).toEqual(ids);
+        expect(secondView.collected_coin_ids).toEqual([]);
+        expect(secondView.bonus).toBe(0);
+        await Promise.all([
+          waitForFeedback(first, secondView.world_id),
+          waitForFeedback(second, secondView.world_id),
+        ]);
+      });
+    } finally {
+      await Promise.all([firstContext.close(), secondContext.close()]);
+    }
+  });
+
+  for (const soloCondition of ["asocial", "social"]) {
+    const soloTest = condition === soloCondition ? test : test.skip;
+    soloTest(`${soloCondition} starts and completes with no live peers`, async ({ page }) => {
+      test.setTimeout(9 * 60_000);
+      await page.setViewportSize(viewport);
+      await driveTutorial(page, soloCondition);
+      await leaveTutorial(page);
+      await waitForReady(page);
+      await nextButton(page).click();
+      const view = await waitForRound(page, 0);
+      const others = page.locator("#participant-legend").getByText("Others", { exact: true });
+      if (soloCondition === "social") {
+        await expect(others).toBeVisible();
+      } else {
+        await expect(others).toHaveCount(0);
+      }
+      await Promise.all([
+        witnessDriving(page, page),
+        waitForFeedback(page, view.world_id),
+        // Recorded chasers enter at world-dependent times, not necessarily at start.
+        soloCondition === "social" && expect.poll(
+          () => page.evaluate(() => Number(document.querySelector("#game-canvas")?.dataset.peerCount || 0)),
+          { timeout: roundTimeout, message: "Social solo renders recorded cars without live peers" }
+        ).toBeGreaterThan(0),
+      ]);
+    });
+  }
 });

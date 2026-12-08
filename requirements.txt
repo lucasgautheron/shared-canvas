@@ -1,4 +1,4 @@
-psynet[experiment]@git+https://gitlab.com/PsyNetDev/PsyNet@c7932a8b43297793f75435787d330bf698aba599#egg=psynet
-dallinger[docker]==12.3.0
+psynet[experiment] @ git+https://gitlab.com/PsyNetDev/PsyNet.git@186550fdc04fb2c4c949e99e1daba4554d786001
+dallinger[docker] @ git+https://github.com/Dallinger/Dallinger.git@fb29d49d39b842a28d49119359d4405900a52f2d
 playwright
 shapely

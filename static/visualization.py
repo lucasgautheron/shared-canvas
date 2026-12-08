@@ -498,34 +498,7 @@ window.psynet = {
   addPageEventListener: function (target, eventName, handler, options) {
     if (target && target.addEventListener) target.addEventListener(eventName, handler, options);
   },
-  addPageCleanupCallback: function () {},
-  session: {
-    participant_id: 1,
-    onFreshState: function (handler) {
-      window.requestAnimationFrame(function () {
-        var cfg = window.visualizationConfig;
-        handler({
-          started: true,
-          ready_participant_ids: cfg.participant_ids.map(String),
-          state: {
-            server_start_time: new Date(
-              Date.now() - Number(cfg.visualization_game_ms || 0)
-            ).toISOString(),
-            bonuses: {"1": 0, "2": 0},
-            collected_coins: []
-          },
-          timing: cfg.timing
-        });
-      });
-      return function () {};
-    },
-    onEnd: function () { return function () {}; },
-    ready: function () {}
-  },
-  websocket: {
-    handle: function () { return function () {}; },
-    send: function () {}
-  }
+  addPageCleanupCallback: function () {}
 };
 window.dallinger = {identity: {workerId: "visualization"}};
 </script>
@@ -570,7 +543,7 @@ __OVERVIEW_POSITION_CSS__
         f"{html_text}"
         f'<script src="{three_uri}"></script>'
         f'<script src="{renderer_uri}"></script>'
-        "<script>Game3D.start(window.visualizationConfig);</script>"
+        '<script>Game3D.start({...window.visualizationConfig, mode: "preview"});</script>'
         "</body></html>"
     )
 

@@ -1,43 +1,41 @@
-"""Core state, networking, lobby, and scored trials for the airdrop game."""
+"""Airdrop trials and their server-owned Live Games state.
+
+The browser computes driving physics. The runner owns round time, accepted
+collections and payouts, and stores the most recent reported pose for resume.
+"""
 
 from __future__ import annotations
 
 import math
-import os
 import random
-from datetime import datetime, timezone
-from typing import ClassVar, List
+from itertools import pairwise
+from pathlib import Path
 
 from dominate import tags
-from pydantic import Field
-from sqlalchemy import Column, String
-
+from jinja2 import Environment, FileSystemLoader, select_autoescape
+from markupsafe import Markup
 from psynet.asset import asset
-from psynet.bot import BotDriver
-from psynet.field import PythonDict, PythonList
-from psynet.modular_page import Control, ModularPage
-from psynet.page import InfoPage, WaitPage
-from psynet.participant import Participant
-from psynet.session import (
-    LiveSession,
-    LiveSessionControl,
-    LiveSessionInitializer,
-    session,
+from psynet.live_game import (
+    FINISHED,
+    LiveGame,
+    LiveGamePage,
+    LiveMessage,
+    PlayLiveGame,
+    Reject,
 )
-from psynet.sync import Barrier, GroupBarrier
+from psynet.modular_page import Control, ModularPage
+from psynet.page import InfoPage
 from psynet.timeline import Event, join
 from psynet.trial.static import StaticNode, StaticTrial
-from psynet.websocket import ClientWebSocketMessage, ServerWebSocketMessage
+from pydantic import Field
 
 from .session_worlds import (
     PLAYER_RADIUS,
     PLAYER_SPEED_LIMIT_MPH,
     load_world_definitions,
     node_definition_from_world,
-    public_world_payload,
     write_world_json,
 )
-
 
 GROUP_TYPE = "game_group"
 GROUPER_ID = f"{GROUP_TYPE}_grouper"
@@ -54,583 +52,304 @@ COIN_RADIUS = 10
 COIN_BONUS = 0.10
 STORM_CHASER_TRACK_COUNT = 16
 CHASER_TRACK_VISIBLE_MS = 30 * 60 * 1000
-POSITION_EVENT = "position"
-COLLECT_EVENT = "collect"
-LOBBY_POSITION_EVENT = "lobby_position"
 LOBBY_PAGE_LABEL = "canvas_lobby"
 LOBBY_MAX_PLAYER_SPEED = 80
 TUTORIAL_PAGE_LABEL = "guided_driving_tutorial"
 TUTORIAL_MAX_PLAYER_SPEED = 1.5
 TUTORIAL_MOVEMENT_THRESHOLD = 1.5
-STATIC_SESSION_ROOT = os.path.join(os.path.dirname(__file__), "static")
 COLLECTION_TIME_GRACE_MS = 750
-
-PLAYER_COLORS = [
-    "#1f77b4",
-    "#d62728",
-    "#2ca02c",
-    "#9467bd",
-    "#ff7f0e",
-    "#17becf",
-]
-
+PLAYER_COLORS = ["#1f77b4", "#d62728", "#2ca02c", "#9467bd", "#ff7f0e", "#17becf"]
 EXPERIMENT_CONDITIONS = {"asocial", "social", "live"}
-EXPERIMENT_CONDITION: str | None = None
+EXPERIMENT_CONDITION = None
+
+_ROOT = Path(__file__).resolve().parent
+_TEMPLATES = Environment(
+    loader=FileSystemLoader(_ROOT / "templates"), autoescape=select_autoescape()
+)
 
 
 def configure_experiment(condition: str) -> None:
-    """Configure game classes from the condition selected in experiment.py."""
-
+    """Select the study condition before constructing the timeline."""
     if condition not in EXPERIMENT_CONDITIONS:
-        raise ValueError(
-            f"EXPERIMENT_CONDITION must be one of {sorted(EXPERIMENT_CONDITIONS)}, "
-            f"not {condition!r}."
-        )
+        raise ValueError(f"Unknown experiment condition: {condition!r}")
     global EXPERIMENT_CONDITION, GROUP_SIZE
     EXPERIMENT_CONDITION = condition
     GROUP_SIZE = LIVE_GROUP_SIZE if condition == "live" else 1
 
 
-def clamp(value, low, high):
-    return max(low, min(high, value))
-
-
 def get_world_nodes():
     worlds = load_world_definitions(
-        static_root=STATIC_SESSION_ROOT,
+        static_root=_ROOT / "static",
         canvas_size=CANVAS_SIZE,
         trial_seconds=TRIAL_SECONDS,
         coin_radius=COIN_RADIUS,
         coin_bonus=COIN_BONUS,
         include_browser_layers=False,
     )
-    unique_world_ids = {world["world_id"] for world in worlds}
-    if len(unique_world_ids) < SESSION_TRIALS_PER_PARTICIPANT:
-        raise RuntimeError(
-            "Four-session experiments require at least "
-            f"{SESSION_TRIALS_PER_PARTICIPANT} distinct session worlds, "
-            f"but only {len(unique_world_ids)} were found."
-        )
+    if len({world["world_id"] for world in worlds}) < SESSION_TRIALS_PER_PARTICIPANT:
+        raise RuntimeError("The study requires four distinct session worlds.")
     return [
         StaticNode(
             definition=node_definition_from_world(world),
-            assets={
-                "world": asset(write_world_json, cache=True, extension=".json"),
-            },
+            assets={"world": asset(write_world_json, extension=".json")},
         )
         for world in worlds
     ]
 
 
-def as_utc(value: datetime) -> datetime:
-    if value.tzinfo is None:
-        value = value.replace(tzinfo=datetime.now().astimezone().tzinfo)
-    return value.astimezone(timezone.utc)
-
-
-def receive_time_iso(receive_time: datetime):
-    return as_utc(receive_time).isoformat()
-
-
-def lobby_spawn_for_participant(participant_id: int) -> dict:
-    rng = random.Random(int(participant_id) * 7919)
-    margin = 80
+def _pose(key, index, x, y):
     return {
-        "participant_id": str(participant_id),
-        "label": f"Player {participant_id}",
-        "color": PLAYER_COLORS[int(participant_id) % len(PLAYER_COLORS)],
-        "x": round(rng.uniform(margin, CANVAS_SIZE - margin), 2),
-        "y": round(rng.uniform(margin, CANVAS_SIZE - margin), 2),
+        "participant_id": str(key),  # renderer key; a seat number in scored rounds
+        "label": f"Player {index + 1}",
+        "color": PLAYER_COLORS[index % len(PLAYER_COLORS)],
+        "x": x,
+        "y": y,
         "vx": 0.0,
         "vy": 0.0,
         "heading": 0.0,
+        "speed": 0.0,
+        "revision": 0,
     }
 
-class CanvasGameState(LiveSession):
-    """Authoritative live session for one canvas game."""
 
-    params = Column(PythonDict, default=lambda: {})
-    coins = Column(PythonList, default=lambda: [])
-    awarded_target_keys = Column(PythonList, default=lambda: [])
-    collected_coins = Column(PythonList, default=lambda: [])
-    bonuses = Column(PythonDict, default=lambda: {})
-    collection_counts = Column(PythonDict, default=lambda: {})
-    reward_targets = Column(PythonList, default=lambda: [])
-    server_start_time = Column(String(64), nullable=True)
-
-    def initialize(self, participant_ids, group):
-        """Initialize public resumable state for a synchronized canvas group."""
-
-        definition = self.node.definition
-        state = self.initial_state(participant_ids, definition)
-        self.params = state["params"]
-        self.coins = state["coins"]
-        self.awarded_target_keys = state["awarded_target_keys"]
-        self.collected_coins = state["collected_coins"]
-        self.bonuses = state["bonuses"]
-        self.collection_counts = state["collection_counts"]
-        # Copied once at trial start so collect never reads node.definition or assets.
-        self.reward_targets = list(definition.get("reward_targets") or [])
-        self.server_start_time = state["server_start_time"]
-
-    @staticmethod
-    def _spotter_spawn_points(world: dict, rng: random.Random) -> list[dict]:
-        spawn_points = []
-        for point in world.get("spawn_points", []):
-            try:
-                x = float(point.get("x"))
-                y = float(point.get("y"))
-            except (TypeError, ValueError):
-                continue
-            if math.isfinite(x) and math.isfinite(y):
-                spawn_points.append(point)
-        rng.shuffle(spawn_points)
-        return spawn_points
-
-    @staticmethod
-    def _initial_player_position(
-        index: int,
-        *,
-        canvas_size: int,
-        margin: float,
-        rng: random.Random,
-        spawn_points: list[dict],
-    ) -> tuple[float, float]:
-        if spawn_points:
-            spawn = spawn_points[index % len(spawn_points)]
-            return (
-                round(clamp(float(spawn["x"]), margin, canvas_size - margin), 2),
-                round(clamp(float(spawn["y"]), margin, canvas_size - margin), 2),
-            )
-        return (
-            round(rng.uniform(margin, canvas_size - margin), 2),
-            round(rng.uniform(margin, canvas_size - margin), 2),
-        )
-
-    @staticmethod
-    def initial_players(participant_ids: list[int], world: dict) -> dict:
-        ordered_ids = [str(p) for p in participant_ids]
-        canvas_size = world["canvas_size"]
-        seed = int(world.get("seed", 0)) + sum(int(p) * 7919 for p in participant_ids)
-        rng = random.Random(seed)
-        margin = max(PLAYER_RADIUS + 8, 40)
-        spawn_points = CanvasGameState._spotter_spawn_points(world, rng)
-        players = {}
-        for index, participant_id in enumerate(ordered_ids):
-            x, y = CanvasGameState._initial_player_position(
-                index,
-                canvas_size=canvas_size,
-                margin=margin,
-                rng=rng,
-                spawn_points=spawn_points,
-            )
-            players[participant_id] = {
-                "participant_id": participant_id,
-                "label": f"Player {index + 1}",
-                "color": PLAYER_COLORS[index % len(PLAYER_COLORS)],
-                "x": x,
-                "y": y,
-                "vx": 0,
-                "vy": 0,
-                "client_time": 0,
-                "receive_time": None,
-            }
-        return players
-
-    @staticmethod
-    def initial_state(participant_ids: list[int], world: dict) -> dict:
-        ordered_ids = [str(p) for p in participant_ids]
-        return {
-            "params": {
-                "participant_ids": ordered_ids,
-                "experiment_condition": EXPERIMENT_CONDITION,
-                "world": public_world_payload(world),
-                "trial_seconds": TRIAL_SECONDS,
-                "send_interval_ms": SEND_INTERVAL_MS,
-                "draw_interval_ms": DRAW_INTERVAL_MS,
-            },
-            "coins": [],
-            "awarded_target_keys": [],
-            "collected_coins": [],
-            "bonuses": {participant_id: 0.0 for participant_id in ordered_ids},
-            "collection_counts": {participant_id: 0 for participant_id in ordered_ids},
-            "server_start_time": None,
-        }
-
-    @staticmethod
-    def _parse_receive_time(value):
-        if isinstance(value, datetime):
-            parsed = value
-        else:
-            parsed = datetime.fromisoformat(str(value))
-        return as_utc(parsed)
-
-    def mark_ready(self, participant, receive_time=None) -> bool:
-        started_now = super().mark_ready(participant)
-        if not started_now:
-            return False
-
-        if not self.server_start_time:
-            self.server_start_time = receive_time_iso(
-                receive_time or datetime.now(timezone.utc)
-            )
-        return True
-
-    def is_started(self) -> bool:
-        return bool(self.started)
-
-    @staticmethod
-    def _distance_to_segment(px, py, ax, ay, bx, by):
-        dx = bx - ax
-        dy = by - ay
-        if dx == 0 and dy == 0:
-            return math.hypot(px - ax, py - ay)
-        t = ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy)
-        t = clamp(t, 0.0, 1.0)
-        return math.hypot(px - (ax + t * dx), py - (ay + t * dy))
-
-    @classmethod
-    def _distance_to_target(cls, target: dict, x: float, y: float):
-        distances = [math.hypot(float(target["x"]) - x, float(target["y"]) - y)]
-        line = target.get("line") or []
-        for point_a, point_b in zip(line, line[1:]):
-            distances.append(
-                cls._distance_to_segment(
-                    x,
-                    y,
-                    float(point_a[0]),
-                    float(point_a[1]),
-                    float(point_b[0]),
-                    float(point_b[1]),
-                )
-            )
-        return min(distances)
-
-    @staticmethod
-    def public_collection_payload(collection: dict) -> dict:
-        return {
-            "target_id": collection["coin_id"],
-            "coin_id": collection.get("public_coin_id", "coin"),
-            "participant_id": collection["participant_id"],
-            "bonus": collection["bonus"],
-            "receive_time": collection["receive_time"],
-        }
-
-    def _server_start_time(self):
-        if not self.server_start_time:
-            return None
-        return self._parse_receive_time(self.server_start_time)
-
-    def record_collection(
-        self,
-        *,
-        participant_id: int,
-        coin_id: str,
-        x: float,
-        y: float,
-        receive_time,
-        client_game_time_ms: float | None = None,
-    ):
-        """Apply a reward collection attempt to authoritative state."""
-        participant_id = str(participant_id)
-        reward_targets = self.reward_targets or []
-        target = next(
-            (c for c in reward_targets if c["id"] == coin_id),
-            None,
-        )
-        if target is None:
-            return False, "unknown_hidden_coin", None
-
-        server_start = self._server_start_time()
-        if server_start is None:
-            return False, "not_started", None
-        receive_game_ms = int(
-            max(
-                0,
-                (self._parse_receive_time(receive_time) - server_start).total_seconds()
-                * 1000,
-            )
-        )
-        game_ms = receive_game_ms
-        if client_game_time_ms is not None and math.isfinite(client_game_time_ms):
-            game_ms = int(max(0, client_game_time_ms))
-        if (
-            game_ms < int(target["start_ms"]) - COLLECTION_TIME_GRACE_MS
-            or game_ms > int(target["end_ms"]) + COLLECTION_TIME_GRACE_MS
-        ):
-            return False, "not_available", None
-        if self._distance_to_target(target, x, y) > float(
-            target.get("radius", COIN_RADIUS)
-        ):
-            return False, "too_far", None
-
-        award_key = f"{participant_id}:{target['id']}"
-        awarded = set(self.awarded_target_keys or [])
-        if award_key in awarded:
-            return False, "already_awarded", None
-
-        collection_counts = dict(self.collection_counts or {})
-        collection_counts.setdefault(participant_id, 0)
-        collection_counts[participant_id] += 1
-        collected = {
-            "coin_id": target["id"],
-            "public_coin_id": f"coin-{collection_counts[participant_id]}",
-            "participant_id": participant_id,
-            "x": round(x, 3),
-            "y": round(y, 3),
-            "bonus": COIN_BONUS,
-            "game_time_ms": game_ms,
-            "target_start_ms": target["start_ms"],
-            "target_end_ms": target["end_ms"],
-            "receive_time": receive_time_iso(receive_time),
-        }
-        bonuses = dict(self.bonuses or {})
-        bonuses.setdefault(participant_id, 0.0)
-        bonuses[participant_id] = round(
-            float(bonuses[participant_id]) + COIN_BONUS,
-            2,
-        )
-        awarded.add(award_key)
-        self.collection_counts = collection_counts
-        self.collected_coins = [*(self.collected_coins or []), collected]
-        self.bonuses = bonuses
-        self.awarded_target_keys = sorted(awarded)
-        return True, None, collected
-
-    def participant_result(self, participant_id: int, raw_answer=None) -> dict:
-        world = (self.params or {}).get("world", {})
-        participant_id_str = str(participant_id)
-        collected_coins = [
-            c
-            for c in self.collected_coins or []
-            if str(c.get("participant_id")) == participant_id_str
-        ]
-        final_position = None
-        if isinstance(raw_answer, dict):
-            final_position = raw_answer.get("client_final_position")
-        return {
-            "completed_live_canvas": True,
-            "participant_id": participant_id,
-            "collected_coin_ids": [c["coin_id"] for c in collected_coins],
-            "collected_public_coin_ids": [
-                c.get("public_coin_id", c["coin_id"]) for c in collected_coins
-            ],
-            "coin_bonus": round(
-                float((self.bonuses or {}).get(participant_id_str, 0.0)), 2
-            ),
-            "collection_count": int(
-                (self.collection_counts or {}).get(participant_id_str, 0)
-            ),
-            "final_position": final_position,
-            "experiment_condition": EXPERIMENT_CONDITION,
-            "world_id": world.get("world_id"),
-            "session_label": world.get("session_label"),
-        }
-
-
-class PositionMessage(ClientWebSocketMessage):
-    """High-frequency player position payload."""
-
-    event_type: ClassVar[str] = POSITION_EVENT
-    save: ClassVar[bool] = True
-    x: float = Field(ge=0, le=CANVAS_SIZE)
-    y: float = Field(ge=0, le=CANVAS_SIZE)
-    vx: float
-    vy: float
-    client_time: float
-    game_time_ms: float = Field(default=0.0, ge=0)
-
-    def player_payload(self, participant: Participant, receive_time):
-        participant_id = str(participant.id)
-        return {
-            "participant_id": participant_id,
-            "x": round(clamp(self.x, 0, CANVAS_SIZE), 3),
-            "y": round(clamp(self.y, 0, CANVAS_SIZE), 3),
-            "vx": round(self.vx, 3),
-            "vy": round(self.vy, 3),
-            "client_time": self.client_time,
-            "receive_time": receive_time_iso(receive_time),
-        }
-
-    @session()
-    def handle(
-        self,
-        experiment,
-        participant,
-        session: CanvasGameState,
-        receive_time,
-    ):
-        """Broadcast this high-frequency position update."""
-
-        PositionUpdateMessage(
-            player=self.player_payload(participant, receive_time),
-        ).send(session.participants)
-
-
-class CollectMessage(ClientWebSocketMessage):
-    """Reward collection attempt payload."""
-
-    event_type: ClassVar[str] = COLLECT_EVENT
-    save: ClassVar[bool] = True
-    coin_id: str = Field(min_length=1)
-    x: float = Field(ge=0, le=CANVAS_SIZE)
-    y: float = Field(ge=0, le=CANVAS_SIZE)
-    client_time: float
-    game_time_ms: float | None = Field(default=None, ge=0)
-
-    @session(mutate=True, logging=True)
-    def handle(
-        self,
-        experiment,
-        participant,
-        session: CanvasGameState,
-        receive_time,
-    ):
-        """Apply this reward collection attempt to authoritative state.
-
-        Uses session.reward_targets only; live handlers must not load world assets.
-        """
-
-        accepted, reason, collection = session.record_collection(
-            participant_id=participant.id,
-            coin_id=self.coin_id,
-            x=self.x,
-            y=self.y,
-            receive_time=receive_time,
-            client_game_time_ms=self.game_time_ms,
-        )
-        if accepted:
-            participant.current_trial.record_collected_airdrop()
-            CoinCollectedMessage(
-                collection=CanvasGameState.public_collection_payload(collection),
-                coins=session.coins or [],
-                bonuses=session.bonuses or {},
-            ).send(session.participants)
-            session.send_snapshot()
-        else:
-            CollectRejectedMessage(
-                coin_id=self.coin_id,
-                reason=reason or "unknown",
-            ).send(participant)
-
-
-class PositionUpdateMessage(ServerWebSocketMessage):
-    """Broadcast player position update."""
-
-    event_type: ClassVar[str] = "position_update"
-    save: ClassVar[bool] = False
-    player: dict
-
-
-class CoinCollectedMessage(ServerWebSocketMessage):
-    """Broadcast an accepted reward collection."""
-
-    event_type: ClassVar[str] = "coin_collected"
-    save: ClassVar[bool] = True
-    collection: dict
-    coins: list[dict]
-    bonuses: dict
-
-
-class CollectRejectedMessage(ServerWebSocketMessage):
-    """Notify a participant that a collection attempt was rejected."""
-
-    event_type: ClassVar[str] = "collect_rejected"
-    save: ClassVar[bool] = False
-    coin_id: str
-    reason: str
-
-
-class LobbyPositionMessage(ClientWebSocketMessage):
-    """Unsaved waiter pose for the pre-group 3D lobby."""
-
-    event_type: ClassVar[str] = LOBBY_POSITION_EVENT
-    save: ClassVar[bool] = False
-    x: float = Field(ge=0, le=CANVAS_SIZE)
-    y: float = Field(ge=0, le=CANVAS_SIZE)
-    vx: float
-    vy: float
-    client_time: float
-
-    def player_payload(self, participant: Participant, receive_time):
-        spawn = lobby_spawn_for_participant(int(participant.id))
-        return {
-            "participant_id": str(participant.id),
-            "label": spawn["label"],
-            "color": spawn["color"],
-            "x": round(clamp(self.x, 0, CANVAS_SIZE), 3),
-            "y": round(clamp(self.y, 0, CANVAS_SIZE), 3),
-            "vx": round(self.vx, 3),
-            "vy": round(self.vy, 3),
-            "client_time": self.client_time,
-            "receive_time": receive_time_iso(receive_time),
-        }
-
-    def handle(self, experiment, participant, receive_time):
-        """Broadcast this pose to whoever is currently waiting at the grouper."""
-
-        waiters = Barrier.get_waiting_participants_from_barrier_id(GROUPER_ID)
-        waiter_ids = [str(waiter.id) for waiter in waiters]
-        if str(participant.id) not in waiter_ids:
-            return None
-        LobbyPositionUpdateMessage(
-            player=self.player_payload(participant, receive_time),
-            waiter_ids=waiter_ids,
-        ).send(waiters)
-        return None
-
-
-class LobbyPositionUpdateMessage(ServerWebSocketMessage):
-    """Broadcast a lobby pose to current SimpleGrouper waiters."""
-
-    event_type: ClassVar[str] = "lobby_position_update"
-    save: ClassVar[bool] = False
-    player: dict
-    waiter_ids: list[str]
-
-def lobby_page(participant: Participant):
-    return ModularPage(
-        LOBBY_PAGE_LABEL,
-        "",
-        LobbyControl(participant),
-        save_answer=False,
-        time_estimate=5,
-        session_id="canvas_lobby",
-        show_next_button=False,
+def lobby_spawn_for_participant(participant_id):
+    rng = random.Random(participant_id * 7919)
+    return _pose(
+        participant_id,
+        participant_id,
+        round(rng.uniform(80, CANVAS_SIZE - 80), 2),
+        round(rng.uniform(80, CANVAS_SIZE - 80), 2),
     )
 
 
-def advance_past_lobby_pages(bots: List[BotDriver], max_iterations=20):
-    iteration = 0
-    while True:
-        iteration += 1
-        any_waiting = False
-        for bot in bots:
-            current_page = bot.get_current_page()
-            if getattr(current_page, "label", None) == LOBBY_PAGE_LABEL:
-                any_waiting = True
-                bot.take_page()
-        if not any_waiting:
-            break
-        if iteration >= max_iterations:
-            raise RuntimeError("Not all bots finished lobby waiting in time.")
+def _initial_poses(players, world, participant_ids):
+    ordered_ids = sorted(participant_ids)
+    seed = int(world["seed"]) + sum(p * 7919 for p in ordered_ids)
+    rng = random.Random(seed)
+    size = world["canvas_size"]
+    margin = max(PLAYER_RADIUS + 8, 40)
+    spots = [(float(p["x"]), float(p["y"])) for p in world.get("spawn_points", [])]
+    spots = [(x, y) for x, y in spots if math.isfinite(x) and math.isfinite(y)]
+    rng.shuffle(spots)
+    spots_by_participant = {}
+    for index, participant_id in enumerate(ordered_ids):
+        if spots:
+            x, y = spots[index % len(spots)]
+            x, y = [min(size - margin, max(margin, p)) for p in (x, y)]
+        else:
+            x, y = [rng.uniform(margin, size - margin) for _ in range(2)]
+        spots_by_participant[participant_id] = (index, round(x, 2), round(y, 2))
+    return [
+        _pose(seat, *spots_by_participant[participant_ids[seat]]) for seat in players
+    ]
 
 
-def build_bot_answer(bot) -> dict:
-    return {
-        "completed_live_canvas_browser": True,
-        "bot_participant_id": bot.id,
-        "note": "PsyNet bot path bypasses browser websocket canvas interaction.",
-    }
+def _distance_to_target(target, x, y):
+    distance = math.hypot(target["x"] - x, target["y"] - y)
+    line = target.get("line") or []
+    for (ax, ay), (bx, by) in pairwise(line):
+        dx, dy = bx - ax, by - ay
+        length_sq = dx * dx + dy * dy
+        t = (
+            0
+            if not length_sq
+            else max(0, min(1, ((x - ax) * dx + (y - ay) * dy) / length_sq))
+        )
+        distance = min(distance, math.hypot(x - ax - t * dx, y - ay - t * dy))
+    return distance
+
+
+class Position(LiveMessage):
+    """Report one browser-computed pose, including orientation for reloads."""
+
+    type = "position"
+    x: float = Field(ge=0, le=CANVAS_SIZE)
+    y: float = Field(ge=0, le=CANVAS_SIZE)
+    vx: float
+    vy: float
+    heading: float
+    speed: float
+    client_time: float = Field(ge=0)
+    game_time_ms: float = Field(ge=0)
+
+    def apply(self, game, state, player, now):
+        if abs(now * 1000 - self.game_time_ms) > 2 * COLLECTION_TIME_GRACE_MS:
+            raise Reject("stale_position")
+        pose = state["players"][player]
+        pose.update(self.model_dump())
+        pose["revision"] += 1
+
+
+class Collect(LiveMessage):
+    """Attempt to collect a target at the given pose and estimated round time."""
+
+    type = "collect"
+    coin_id: str = Field(min_length=1, max_length=128)
+    x: float = Field(ge=0, le=CANVAS_SIZE)
+    y: float = Field(ge=0, le=CANVAS_SIZE)
+    client_time: float = Field(ge=0)
+    game_time_ms: float = Field(ge=0)
+
+    def apply(self, game, state, player, now):
+        target = state["targets"].get(self.coin_id)
+        if target is None:
+            raise Reject("unknown_hidden_coin")
+        # A browser estimate can absorb normal latency, but cannot move the
+        # receipt or the claim outside the target's grace window.
+        now_ms = now * 1000
+        earliest = target["start_ms"] - COLLECTION_TIME_GRACE_MS
+        latest = target["end_ms"] + COLLECTION_TIME_GRACE_MS
+        if (
+            abs(now_ms - self.game_time_ms) > COLLECTION_TIME_GRACE_MS
+            or not earliest <= now_ms <= latest
+            or not earliest <= self.game_time_ms <= latest
+        ):
+            raise Reject("not_available")
+        if _distance_to_target(target, self.x, self.y) > target.get(
+            "radius", COIN_RADIUS
+        ):
+            raise Reject("too_far")
+        collections = state["collections"][player]
+        if self.coin_id in collections:
+            raise Reject("already_awarded")
+        entry = {
+            "coin_id": self.coin_id,
+            "public_coin_id": f"coin-{len(collections) + 1}",
+            "x": round(self.x, 3),
+            "y": round(self.y, 3),
+            "bonus": COIN_BONUS,
+            "game_time_ms": self.game_time_ms,
+            "server_game_time_ms": now_ms,
+            "target_start_ms": target["start_ms"],
+            "target_end_ms": target["end_ms"],
+        }
+        collections[self.coin_id] = entry
+        game.record("airdrop_collected", {"player": player, **entry})
+
+
+class CanvasGame(LiveGame):
+    """Relay poses and score airdrops on the Dallinger round clock."""
+
+    name = "airdrop_canvas"
+    min_players = max_players = 1
+    messages = (Position, Collect)
+    duration = TRIAL_SECONDS
+    ready_timeout = 90
+    away_timeout = 45
+    tick_rate = 1000 / SEND_INTERVAL_MS
+    send_views_on_messages = False
+
+    def initial_state(self, players, settings):
+        world = settings["world"]
+        return {
+            "players": _initial_poses(
+                players, world, settings.get("participant_ids", players)
+            ),
+            "targets": {target["id"]: target for target in world["reward_targets"]},
+            "collections": [{} for _ in players],
+            "world_id": world["world_id"],
+            "session_label": world["session_label"],
+            "experiment_condition": settings["condition"],
+        }
+
+    def view(self, state, player):
+        visible = (
+            state["players"]
+            if state["experiment_condition"] == "live"
+            else [state["players"][player]]
+        )
+        collections = state["collections"][player]
+        return {
+            "players": {
+                pose["participant_id"]: {
+                    key: pose[key]
+                    for key in (
+                        "participant_id",
+                        "label",
+                        "color",
+                        "x",
+                        "y",
+                        "vx",
+                        "vy",
+                        "heading",
+                        "speed",
+                        "revision",
+                    )
+                }
+                for pose in visible
+            },
+            "collected_coin_ids": list(collections),
+            "bonus": round(COIN_BONUS * len(collections), 2),
+            "world_id": state["world_id"],
+        }
+
+    def outcome(self, state, reason):
+        return {
+            "world_id": state["world_id"],
+            "session_label": state["session_label"],
+            "experiment_condition": state["experiment_condition"],
+            "participant_ids": state["psynet"]["participant_ids"],
+            "collections": [list(entries.values()) for entries in state["collections"]],
+            "final_positions": [
+                (
+                    {key: pose[key] for key in ("x", "y", "vx", "vy")}
+                    if pose["revision"]
+                    else None
+                )
+                for pose in state["players"]
+            ],
+        }
+
+    def answer(self, outcome, reason, player):
+        entries = outcome["collections"][player]
+        return {
+            "completed_live_canvas": reason == FINISHED,
+            "end_reason": reason,
+            "participant_id": outcome["participant_ids"][player],
+            "world_id": outcome["world_id"],
+            "session_label": outcome["session_label"],
+            "experiment_condition": outcome["experiment_condition"],
+            "collected_coin_ids": [entry["coin_id"] for entry in entries],
+            "collected_public_coin_ids": [entry["public_coin_id"] for entry in entries],
+            "collection_count": len(entries),
+            "coin_bonus": self.performance_reward(outcome, reason, player),
+            "final_position": outcome["final_positions"][player],
+        }
+
+    def performance_reward(self, outcome, reason, player):
+        return round(COIN_BONUS * len(outcome["collections"][player]), 2)
+
+    def bot(self, view, player, now):
+        # Exercise the native recorded-input path in PsyNet's parallel bots.
+        pose = view["players"][str(player)]
+        if pose["revision"] == 0:
+            return Position(
+                x=pose["x"],
+                y=pose["y"],
+                vx=0,
+                vy=0,
+                heading=0,
+                speed=0,
+                client_time=now * 1000,
+                game_time_ms=now * 1000,
+            )
+        return None
+
+
+class PairedCanvasGame(CanvasGame):
+    name = "airdrop_canvas_pair"
+    min_players = max_players = 2
 
 
 class GameAssets:
-    """PsyNet 14 page assets for the airdrop game lobby and controls."""
+    """Assets shared by the tutorial, pre-match lobby and scored rounds."""
 
-    def get_css_links(self):
+    @staticmethod
+    def get_css_links():
         return ["/static/css/game.css"]
 
-    def get_js_dependencies(self):
+    @staticmethod
+    def get_js_dependencies():
         return [
             "/static/js/three.min.js",
             "/static/js/game_tutorial.js",
@@ -644,9 +363,8 @@ class GameAssets:
     def get_js_vars(self):
         return {"canvas_config": self.canvas_config}
 
-class LobbyControl(GameAssets, Control):
-    """Pre-group 3D wait room with no LiveSession or saved answers."""
 
+class LobbyControl(GameAssets, Control):
     external_template = "game.html"
     macro = "game_control"
 
@@ -656,20 +374,17 @@ class LobbyControl(GameAssets, Control):
 
     @property
     def canvas_config(self):
-        participant_id = int(self.participant.id)
-        initial_player = lobby_spawn_for_participant(participant_id)
+        pose = lobby_spawn_for_participant(int(self.participant.id))
         return {
             "mode": "lobby",
             "experiment_condition": EXPERIMENT_CONDITION,
-            "role": initial_player["label"],
-            "participant_id": participant_id,
+            "role": pose["label"],
+            "participant_id": pose["participant_id"],
             "canvas_size": CANVAS_SIZE,
             "canvas_width": CANVAS_RENDER_WIDTH,
             "canvas_height": CANVAS_RENDER_HEIGHT,
-            "send_interval_ms": SEND_INTERVAL_MS,
             "player_radius": PLAYER_RADIUS,
-            "initial_players": {str(participant_id): initial_player},
-            "initial_player": initial_player,
+            "initial_player": pose,
             "max_player_speed": LOBBY_MAX_PLAYER_SPEED,
             "trial_seconds": 180,
         }
@@ -678,38 +393,49 @@ class LobbyControl(GameAssets, Control):
         return None
 
 
-class GameControl(GameAssets, LiveSessionControl):
-    """Custom canvas renderer wrapped in PsyNet's modular page API."""
+def lobby_page(participant):
+    return ModularPage(
+        LOBBY_PAGE_LABEL,
+        "",
+        LobbyControl(participant),
+        save_answer=False,
+        time_estimate=5,
+        session_id=LOBBY_PAGE_LABEL,
+        show_next_button=False,
+    )
 
-    external_template = "game.html"
-    macro = "game_control"
 
-    def __init__(self, trial, participant):
-        self.trial = trial
-        super().__init__(
-            participant=participant,
-            session_class=CanvasGameState,
-            group_type=GROUP_TYPE,
-            session_initializer_id="game_session",
-            show_next_button=False,
+def session_start_page():
+    return InfoPage(
+        tags.div(
+            tags.p(
+                f"You will now be playing the game. Your car speed will be limited to {PLAYER_SPEED_LIMIT_MPH}mph."
+            ),
+            tags.p("Click Next when you are ready"),
+        ),
+        time_estimate=8,
+        events={
+            "submitEnable": Event(is_triggered_by="trialStart", delay=3.0, once=True)
+        },
+    )
+
+
+class GameTrial(StaticTrial):
+    time_estimate = TRIAL_SECONDS + 35
+    sync_group_type = GROUP_TYPE
+    live_game_class = CanvasGame
+
+    def show_trial(self, experiment, participant):
+        world = self.definition
+        group = participant.active_sync_groups[GROUP_TYPE]
+        participant_ids = sorted(
+            (member.id for member in group.active_participants),
+            key=group.seats.__getitem__,
         )
-
-    @property
-    def canvas_config(self):
-        world = self.trial.definition
-        participants = sorted(self._get_group().active_participants, key=lambda p: p.id)
-        participant_ids = [int(participant.id) for participant in participants]
-        if not participant_ids:
-            participant_ids = [int(self.participant.id)]
-        initial_players = CanvasGameState.initial_players(participant_ids, world)
-        participant_id = int(self.participant.id)
-        role_index = participant_ids.index(participant_id)
-        return {
+        config = {
             "experiment_condition": EXPERIMENT_CONDITION,
-            "role": f"Player {role_index + 1}",
-            "participant_id": participant_id,
             "world_id": world["world_id"],
-            "world_url": self.trial.assets["world"].url,
+            "world_url": self.assets["world"].url,
             "canvas_size": world["canvas_size"],
             "canvas_width": CANVAS_RENDER_WIDTH,
             "canvas_height": CANVAS_RENDER_HEIGHT,
@@ -717,150 +443,88 @@ class GameControl(GameAssets, LiveSessionControl):
             "send_interval_ms": SEND_INTERVAL_MS,
             "draw_interval_ms": DRAW_INTERVAL_MS,
             "player_radius": PLAYER_RADIUS,
-            "initial_players": initial_players,
-            "initial_player": initial_players[str(participant_id)],
             "coin_radius": world["coin_radius"],
             "coin_bonus": COIN_BONUS,
             "max_player_speed": world["max_player_speed"],
-            "speed_limit_mph": world.get("speed_limit_mph", 30),
-            "projection": world.get("projection", {}),
+            "speed_limit_mph": world["speed_limit_mph"],
+            "projection": world["projection"],
             "storm_chaser_track_count": STORM_CHASER_TRACK_COUNT,
             "chaser_track_visible_ms": CHASER_TRACK_VISIBLE_MS,
             "timing": {
-                "game_start_ms": world.get("game_start_ms", 0),
-                "game_end_ms": world.get("game_end_ms", TRIAL_SECONDS * 1000),
-                "raw_time_min_ms": world.get("raw_time_min_ms"),
-                "raw_time_max_ms": world.get("raw_time_max_ms"),
+                key: world[key]
+                for key in (
+                    "game_start_ms",
+                    "game_end_ms",
+                    "raw_time_min_ms",
+                    "raw_time_max_ms",
+                )
             },
         }
-
-    def format_answer(self, raw_answer, **kwargs):
-        return raw_answer
-
-    def get_bot_response(self, experiment, bot, page, prompt):
-        return build_bot_answer(bot)
-
-
-def session_start_page() -> InfoPage:
-    """Remind the participant of the speed limit before a game session."""
-
-    content = tags.div()
-    with content:
-        tags.p(
-            "You will now be playing the game. "
-            f"Your car speed will be limited to {PLAYER_SPEED_LIMIT_MPH}mph."
+        html = Markup(
+            _TEMPLATES.get_template("game.html").module.game_control(
+                {"canvas_config": config}
+            )
         )
-        tags.p("Click Next when you are ready")
-    return InfoPage(
-        content,
-        time_estimate=8,
-        events={
-            "submitEnable": Event(
-                is_triggered_by="trialStart",
-                delay=3.0,
-                once=True,
-            ),
-        },
-    )
-
-
-class GameTrial(StaticTrial):
-    time_estimate = TRIAL_SECONDS + 35
-
-    @property
-    def airdrop_count(self) -> int:
-        """Return how many airdrops this trial has accepted."""
-
-        return int((self.vars or {}).get("airdrop_count", 0))
-
-    def record_collected_airdrop(self):
-        """Count one accepted airdrop so finalization can pay it."""
-
-        self.var.airdrop_count = self.airdrop_count + 1
-
-    def show_trial(self, experiment, participant):
         return join(
             session_start_page(),
-            LiveSessionInitializer(
-                id_="game_session",
+            PlayLiveGame(
                 group_type=GROUP_TYPE,
-                session_class=CanvasGameState,
-                waiting_logic=WaitPage(wait_time=0.5, save_answer=False),
+                game_class=self.live_game_class,
+                settings={
+                    "world": world,
+                    "condition": EXPERIMENT_CONDITION,
+                    "participant_ids": participant_ids,
+                },
+                page=LiveGamePage(
+                    "game",
+                    html,
+                    module="/static/js/game_page.js",
+                    css_links=GameAssets.get_css_links(),
+                    js_dependencies=GameAssets.get_js_dependencies(),
+                    page_config={"canvas_config": config},
+                    time_estimate=TRIAL_SECONDS + 5,
+                    waiting_status=None,
+                ),
                 max_wait_time=90,
-            ),
-            self.play_canvas(participant),
-            GroupBarrier(
-                id_="canvas_finished",
-                group_type=GROUP_TYPE,
-                waiting_logic=WaitPage(wait_time=0.5, save_answer=False),
-                on_release=self.score_canvas_game,
-                max_wait_time=90,
+                absent_action="fail",
             ),
         )
-
-    def play_canvas(self, participant):
-        return ModularPage(
-            "game",
-            "",
-            GameControl(self, participant),
-            save_answer="game_browser_answer",
-            time_estimate=TRIAL_SECONDS + 5,
-            requires_full_page_reload=True,
-        )
-
-    def score_canvas_game(self, participants: List[Participant], **kwargs):
-        group = participants[0].active_sync_groups[GROUP_TYPE]
-        node_id, network_id = CanvasGameState._current_trial_details(group)
-        game_state = CanvasGameState.get_for_group(
-            group=group,
-            initializer_id="game_session",
-            node_id=node_id,
-            network_id=network_id,
-        )
-        if game_state is None:
-            return
-        for participant in participants:
-            try:
-                raw_answer = participant.var.game_browser_answer
-            except AttributeError:
-                raw_answer = None
-            participant.var.game_result = game_state.participant_result(
-                participant.id,
-                raw_answer=raw_answer,
-            )
 
     def format_answer(self, raw_answer, **kwargs):
-        participant = kwargs.get("participant", self.participant)
-        if participant is not None:
-            try:
-                result = participant.var.game_result
-            except AttributeError:
-                result = None
-            if isinstance(result, dict):
-                return result
+        if isinstance(raw_answer, dict):
+            return raw_answer
         return {
             "completed_live_canvas": False,
+            "end_reason": "no_result",
             "experiment_condition": EXPERIMENT_CONDITION,
             "world_id": self.definition["world_id"],
+            "participant_id": self.participant_id,
             "coin_bonus": 0.0,
-            "raw_answer": raw_answer,
+            "collection_count": 0,
+            "collected_coin_ids": [],
+            "collected_public_coin_ids": [],
+            "final_position": None,
+            "session_label": self.definition["session_label"],
         }
 
     def score_answer(self, answer, definition):
-        return self.airdrop_count
-
-    def compute_performance_reward(self, score):
-        return max(0.0, score * COIN_BONUS)
+        return (answer or {}).get("collection_count", 0)
 
     def show_feedback(self, experiment, participant):
-        try:
-            answer = participant.var.game_result
-        except AttributeError:
-            answer = self.answer if isinstance(self.answer, dict) else {}
-        bonus = float(answer.get("coin_bonus", 0.0))
-        content = tags.div()
-        with content:
-            tags.h2("Navigation complete")
-            tags.p(f"Your airdrop bonus is ${bonus:.2f}.")
-            tags.p("Thank you for completing the airdrop search.")
-        return InfoPage(content, time_estimate=5)
+        answer = self.answer or {}
+        return InfoPage(
+            tags.div(
+                tags.h2(
+                    "Navigation complete"
+                    if answer.get("completed_live_canvas")
+                    else "Navigation ended"
+                ),
+                tags.p(f"Your airdrop bonus is ${answer.get('coin_bonus', 0):.2f}."),
+                tags.p("Thank you for completing the airdrop search."),
+            ),
+            time_estimate=5,
+        )
+
+
+class PairedGameTrial(GameTrial):
+    live_game_class = PairedCanvasGame

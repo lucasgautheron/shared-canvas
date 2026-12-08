@@ -39,25 +39,6 @@
   <script>
     var previewCondition = new URLSearchParams(window.location.search).get("condition") || "social";
     window.psynet = {
-      session: {
-        participant_id: "1",
-        ready: function () {},
-        onFreshState: function (callback) {
-          setTimeout(function () {
-            callback({
-              started: true,
-              ready_participant_ids: previewCondition === "live" ? ["1", "2"] : ["1"],
-              state: { server_start_time: new Date().toISOString(), bonuses: { "1": 0 } },
-            });
-          }, 250);
-          return function () {};
-        },
-        onEnd: function () { return function () {}; },
-      },
-      websocket: {
-        send: function () {},
-        handle: function () { return function () {}; },
-      },
       addPageEventListener: function (target, eventName, handler, capture) {
         target.addEventListener(eventName, handler, capture);
       },
@@ -78,6 +59,7 @@
       };
     }
     Game3D.start({
+      mode: "preview",
       experiment_condition: previewCondition,
       role: "Player 1",
       participant_id: 1,

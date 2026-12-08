@@ -1,7 +1,8 @@
 # This Dockerfile is used both to specify a functional development environment
 # (e.g. on GitHub Codespaces) and a deployment image.
 
-FROM python:3.13-bookworm
+# Keep the build interpreter in sync with .python-version and constraints.txt.
+FROM python:3.11.11-bookworm
 
 RUN pip install uv
 
