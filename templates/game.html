@@ -122,12 +122,10 @@
     {% endif %}
     <div id="waiting-overlay" class="waiting-overlay{% if is_lobby %} lobby-overlay{% elif is_tutorial %} hidden{% endif %}">{% if is_live %}Waiting for other participants...{% else %}Starting your airdrop session...{% endif %}</div>
   </div>
-  {% if is_tutorial %}
-  <p class="canvas-help">Practice only: the tutorial bonus is not added to your payment.</p>
-  {% elif not is_lobby %}
-  <p class="canvas-help">Drive with the arrow keys or WASD. Watch the map for airplane sightings, potential landing zones, and airdrops.</p>
-  {% else %}
+  {% if is_lobby %}
   <p class="canvas-help">Drive with the arrow keys or WASD while you wait.</p>
+  {% elif not is_tutorial %}
+  <p class="canvas-help">Drive with the arrow keys or WASD. Watch the map for airplane sightings, potential landing zones, and airdrops.</p>
   {% endif %}
 </div>
 {% endmacro %}
