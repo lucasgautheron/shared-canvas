@@ -204,6 +204,14 @@ def _ring_to_lat_lng(ring: list) -> list[tuple[float, float]]:
     return [pt for pt in (_lat_lng_from_coord(coord) for coord in ring) if pt]
 
 
+def _iem_issue_ms(value: Any) -> int | None:
+    try:
+        stamp = datetime.strptime(str(value), "%Y%m%d%H%M").replace(tzinfo=timezone.utc)
+        return int(stamp.timestamp() * 1000)
+    except ValueError:
+        return None
+
+
 def _load_warnings(path: Path) -> list[dict]:
     warnings = []
     for index, row in enumerate(_read_csv(path)):
@@ -234,6 +242,14 @@ def _load_warnings(path: Path) -> list[dict]:
         if not polygons:
             continue
 
+        raw = props.get("iem_raw_properties") or {}
+        product = _iem_issue_ms(str(raw.get("PROD_ID") or "").split("-", 1)[0])
+        seen_ms = max(
+            t for t in (eff_ms, product, _iem_issue_ms(raw.get("POLY_BEG"))) if t is not None
+        )
+        event_key = tuple(
+            str(raw.get(key) or "").strip() for key in ("VTEC_YR", "WFO", "PHENOM", "SIG", "ETN")
+        )
         warnings.append(
             {
                 "id": f"zone-{index + 1}",
@@ -242,6 +258,8 @@ def _load_warnings(path: Path) -> list[dict]:
                 "sender": mapped.get("sender") or props.get("senderName") or "",
                 "eff_ms": eff_ms,
                 "exp_ms": exp_ms,
+                "seen_ms": seen_ms,
+                "event_key": event_key if product is not None and all(event_key) else None,
                 "polygons": polygons,
             }
         )

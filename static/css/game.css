@@ -418,6 +418,50 @@
   /* PsyNet's timeline padding, tutorial panel and legends also need room. */
   width: min(1000px, 100%, max(520px, (100dvh - 24rem) * 16 / 9));
 }
+.advice-compass {
+  position: absolute;
+  top: clamp(5px, 2%, 16px);
+  left: 50%;
+  z-index: 3;
+  transform: translateX(-50%);
+  display: grid;
+  justify-items: center;
+  gap: 2px;
+  pointer-events: none;
+}
+.advice-compass[hidden] {
+  display: none;
+}
+.advice-compass svg {
+  --advice-hue: 120;
+  width: clamp(54px, 11vw, 106px);
+  height: auto;
+  filter: drop-shadow(0 3px 4px rgba(0, 0, 0, 0.65));
+}
+.advice-arrow-light {
+  stop-color: hsl(var(--advice-hue) 100% 62%);
+}
+.advice-arrow-mid {
+  stop-color: hsl(var(--advice-hue) 100% 50%);
+}
+.advice-arrow-dark {
+  stop-color: hsl(var(--advice-hue) 97% 39%);
+}
+.advice-arrow-depth {
+  fill: hsl(var(--advice-hue) 78% 24%);
+}
+.advice-arrow-highlight {
+  stroke: hsl(var(--advice-hue) 100% 85%);
+}
+.advice-compass span {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(15, 24, 27, 0.88);
+  color: #f7ffdc;
+  font-size: 0.72rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
 .speed-gauge {
   position: absolute;
   bottom: 14px;

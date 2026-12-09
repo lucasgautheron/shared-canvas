@@ -27,6 +27,7 @@ from sqlalchemy.orm.exc import NoResultFound
 from . import game, lobby, tutorial
 
 EXPERIMENT_CONDITION = os.environ.get("SHARED_CANVAS_CONDITION", "social")
+SHOW_ALGORITHMIC_ADVICE = False
 game.configure_experiment(EXPERIMENT_CONDITION)
 
 
@@ -73,6 +74,7 @@ class Exp(psynet.experiment.Experiment):
     label = "Airdrop navigation"
     variables_initial_values: ClassVar[dict] = {
         "experiment_condition": EXPERIMENT_CONDITION,
+        "show_algorithmic_advice": SHOW_ALGORITHMIC_ADVICE,
         "group_size": game.GROUP_SIZE,
         "canvas_size": game.CANVAS_SIZE,
         "trial_seconds": game.TRIAL_SECONDS,

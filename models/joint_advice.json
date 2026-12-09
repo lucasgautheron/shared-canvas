@@ -1,0 +1,11 @@
+{
+  "version": "joint_no_motion_gradient_refinement_v1",
+  "lambda_fit": 0.0,
+  "fit_team_size": 5,
+  "step_minutes": 5,
+  "alpha": 0.0,
+  "staging_minutes": 49.84202194213867,
+  "coverage_km": 16.948200225830078,
+  "travel_cost": 0.06288246065378189,
+  "severe_weight": 0.4993794560432434
+}

@@ -63,6 +63,7 @@ def test_collection_is_per_player_and_private(game):
     assert partner_view["collected_coin_ids"] == []
     assert partner_view["bonus"] == 0
     assert "targets" not in partner_view
+    assert "advice_target" not in partner_view
     assert "participant_ids" not in partner_view["psynet"]
     game.send(1, collect(), now=1.5)
     outcome = game.outcome()
@@ -135,3 +136,57 @@ def test_incomplete_round_records_only_earned_bonus(game):
     assert game.end_reason() == PLAYERS_LEFT
     assert game.answer(0, PLAYERS_LEFT)["coin_bonus"] == 0.10
     assert not game.answer(0, PLAYERS_LEFT)["completed_live_canvas"]
+
+
+def test_advice_is_causal_private_and_updated_on_the_archive_clock(monkeypatch):
+    start = 1_000_000
+    projection = {
+        "lat_min": 34.0,
+        "lat_max": 36.0,
+        "lng_min": -98.0,
+        "lng_max": -96.0,
+        "scale": 100.0,
+    }
+    calls = []
+
+    def warning_goals(label):
+        calls.append(label)
+        return (
+            (start + 300_000, start + 600_000, None, (35.0, -96.8), "Tornado Warning"),
+            (start + 300_000, start + 600_000, None, (35.0, -97.2), "Tornado Warning"),
+        )
+
+    monkeypatch.setattr(canvas.policy_advice, "warning_goals", warning_goals)
+    game = LocalGame(
+        canvas.PairedCanvasGame,
+        players=2,
+        settings={
+            "condition": "live",
+            "show_algorithmic_advice": True,
+            "world": {
+                "seed": 51,
+                "world_id": "test-world",
+                "session_label": "test-session",
+                "canvas_size": 640,
+                "projection": projection,
+                "trial_seconds": 300,
+                "raw_time_min_ms": start,
+                "raw_time_max_ms": start + 6 * 3_600_000,
+                "spawn_points": [{"x": 315, "y": 320}, {"x": 325, "y": 320}],
+                "reward_targets": [],
+            },
+        },
+    )
+    game.tick(0)
+    assert game.view(0)["advice_target"] is None
+    game.tick(4)
+    assert len(calls) == 1
+    game.tick(4.2)  # Just over five minutes in the compressed weather timeline.
+    views = [game.view(i) for i in range(2)]
+    assert all(set(view["advice_target"]) == {"x", "y"} for view in views)
+    assert views[0]["advice_target"] != views[1]["advice_target"]
+    assert all("advice" not in view for view in views)
+    assert game.outcome()["algorithmic_advice"]["lambda_fit"] == 0.0
+    assert canvas.policy_advice.MODEL["alpha"] == 0.0
+    game.tick(8.4)
+    assert game.view(0)["advice_target"] is None

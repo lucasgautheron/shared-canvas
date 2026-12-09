@@ -208,6 +208,11 @@
       var zoomLabel = document.getElementById("zoom-label");
       var bonusPill = document.querySelector(".bonus-pill");
       var gameTimeLeft = document.getElementById("game-time-left");
+      var adviceCompass = cfg.show_algorithmic_advice
+        ? document.getElementById("advice-compass")
+        : null;
+      var adviceArrow = adviceCompass?.querySelector("svg");
+      var adviceTarget = null;
       var speedGauge = document.getElementById("speed-gauge");
       var speedGaugeFill = document.getElementById("speed-gauge-fill");
       var speedGaugeValue = document.getElementById("speed-gauge-value");
@@ -857,7 +862,26 @@
         }
       }
 
+      function updateAdviceCompass() {
+        if (!adviceArrow) return;
+        var dx = adviceTarget?.x - own.x;
+        var dy = adviceTarget?.y - own.y;
+        // Canvas +y points south. Positive screen rotation is clockwise,
+        // and the unrotated arrow already points toward the car's nose.
+        adviceCompass.hidden = !gameStarted || !(Math.hypot(dx, dy) > 3);
+        if (!adviceCompass.hidden) {
+          var delta = Math.atan2(dy, dx) - own.heading;
+          var turn = Math.atan2(Math.sin(delta), Math.cos(delta));
+          var errorDegrees = Math.abs(turn) * 180 / Math.PI;
+          // Green ahead, yellow at 60°, orange at 120°, red directly behind.
+          var hue = errorDegrees <= 60 ? 120 - errorDegrees : 90 - errorDegrees / 2;
+          adviceArrow.style.transform = "rotate(" + turn + "rad)";
+          adviceArrow.style.setProperty("--advice-hue", Math.round(hue));
+        }
+      }
+
       function applyView(view, playing, ended) {
+        adviceTarget = view.advice_target ?? null;
         var ids = view.collected_coin_ids;
         ids.forEach(function (id) { pendingCollectionIds.delete(id); });
         if (sawView && ids.length > collectedCoinIds.length && !ended) {
@@ -2135,6 +2159,7 @@
           return;
         }
         integrateOwnPlayer(now);
+        updateAdviceCompass();
         updateSpeedGauge();
         var t = isLobby ? 0 : gameTime(now);
         if (!isLobby) {
@@ -2193,6 +2218,7 @@
         if (submitted) return;
         submitted = true;
         gameStarted = false;
+        updateAdviceCompass();
         canvas.dataset.gameStarted = "false";
         if (gameTimeLeft && !isLobby) {
           gameTimeLeft.textContent = "00:00";

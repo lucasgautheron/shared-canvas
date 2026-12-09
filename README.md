@@ -44,6 +44,18 @@ the printed single-recruitment URL as `PSYNET_AD_URL`. Set
 `SHARED_CANVAS_E2E=1` and the matching `SHARED_CANVAS_CONDITION` in the
 Playwright environment to include scored rounds.
 
+## Algorithmic advice
+
+Set `SHOW_ALGORITHMIC_ADVICE = True` in `experiment.py` before starting a new
+experiment to display a steering arrow in scored rounds. It is off by default
+and does not change driving controls or payouts. The arrow shifts from green
+to yellow, orange, and red as your heading turns away from the target.
+The runner updates private targets every five minutes of weather time from
+currently issued warnings and live participant positions. Prerecorded cars are
+not inputs. The collective incentive policy (`lambda_fit = 0`) in
+`models/joint_advice.json` was fitted with five cars; the experiment uses the
+same parameters to advise its one or two active seats.
+
 ## Scored-round exports
 
 Join `trial.sync_group_round_id` → `sync_group_round.id` and

@@ -102,6 +102,23 @@
   {% endif %}
   <div class="canvas-stage">
     <canvas id="game-canvas" width="{{ params.canvas_config.canvas_width }}" height="{{ params.canvas_config.canvas_height }}" tabindex="0" aria-label="{% if is_lobby %}3D waiting room{% elif is_tutorial %}3D driving tutorial{% else %}3D airdrop driving area{% endif %}"></canvas>
+    {% if not is_lobby and not is_tutorial and params.canvas_config.show_algorithmic_advice %}
+    <div id="advice-compass" class="advice-compass" hidden>
+      <svg id="advice-arrow" viewBox="0 0 96 96" aria-hidden="true">
+        <defs>
+          <linearGradient id="advice-arrow-face" x2="0" y2="1">
+            <stop class="advice-arrow-light"/>
+            <stop class="advice-arrow-mid" offset="0.55"/>
+            <stop class="advice-arrow-dark" offset="1"/>
+          </linearGradient>
+        </defs>
+        <path class="advice-arrow-depth" d="M48 13 83 52H63V84H33V52H13Z" stroke="#151e20" stroke-width="5" stroke-linejoin="round"/>
+        <path d="M48 7 83 46H63V77H33V46H13Z" fill="url(#advice-arrow-face)" stroke="#151e20" stroke-width="3" stroke-linejoin="round"/>
+        <path class="advice-arrow-highlight" d="M21 43 48 13 75 43M37 73V49" fill="none" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+      <span>Suggested direction</span>
+    </div>
+    {% endif %}
     <div id="speed-gauge" class="speed-gauge{% if is_tutorial %} speed-gauge-bar-only{% endif %}" role="meter" aria-label="Car speed" aria-valuemin="0" aria-valuemax="60" aria-valuenow="0">
       <span class="speed-gauge-label">Speed</span>
       <span class="speed-gauge-track" aria-hidden="true">

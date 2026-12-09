@@ -29,6 +29,7 @@ from psynet.timeline import Event, join
 from psynet.trial.static import StaticNode, StaticTrial
 from pydantic import Field
 
+from . import policy_advice
 from .session_worlds import (
     PLAYER_RADIUS,
     PLAYER_SPEED_LIMIT_MPH,
@@ -241,7 +242,7 @@ class CanvasGame(LiveGame):
 
     def initial_state(self, players, settings):
         world = settings["world"]
-        return {
+        state = {
             "players": _initial_poses(
                 players, world, settings.get("participant_ids", players)
             ),
@@ -251,6 +252,23 @@ class CanvasGame(LiveGame):
             "session_label": world["session_label"],
             "experiment_condition": settings["condition"],
         }
+        if settings.get("show_algorithmic_advice"):
+            state["advice"] = {
+                "model": policy_advice.MODEL["version"],
+                "lambda_fit": policy_advice.MODEL["lambda_fit"],
+                "projection": world["projection"],
+                "raw_start_ms": world["raw_time_min_ms"],
+                "raw_end_ms": world["raw_time_max_ms"],
+                "duration": world["trial_seconds"],
+                "canvas_size": world["canvas_size"],
+                "bucket": -1,
+                "targets": [None for _ in players],
+            }
+        return state
+
+    def tick(self, state, now):
+        if (advice := state.get("advice")) is not None:
+            policy_advice.update_advice(advice, state["players"], state["session_label"], now)
 
     def view(self, state, player):
         visible = (
@@ -259,7 +277,7 @@ class CanvasGame(LiveGame):
             else [state["players"][player]]
         )
         collections = state["collections"][player]
-        return {
+        view = {
             "players": {
                 pose["participant_id"]: {
                     key: pose[key]
@@ -282,9 +300,12 @@ class CanvasGame(LiveGame):
             "bonus": round(COIN_BONUS * len(collections), 2),
             "world_id": state["world_id"],
         }
+        if (advice := state.get("advice")) is not None:
+            view["advice_target"] = advice["targets"][player]
+        return view
 
     def outcome(self, state, reason):
-        return {
+        outcome = {
             "world_id": state["world_id"],
             "session_label": state["session_label"],
             "experiment_condition": state["experiment_condition"],
@@ -299,6 +320,11 @@ class CanvasGame(LiveGame):
                 for pose in state["players"]
             ],
         }
+        if (advice := state.get("advice")) is not None:
+            outcome["algorithmic_advice"] = {
+                "model": advice["model"], "lambda_fit": advice["lambda_fit"]
+            }
+        return outcome
 
     def answer(self, outcome, reason, player):
         entries = outcome["collections"][player]
@@ -434,6 +460,7 @@ class GameTrial(StaticTrial):
         )
         config = {
             "experiment_condition": EXPERIMENT_CONDITION,
+            "show_algorithmic_advice": experiment.var.show_algorithmic_advice,
             "world_id": world["world_id"],
             "world_url": self.assets["world"].url,
             "canvas_size": world["canvas_size"],
@@ -474,6 +501,7 @@ class GameTrial(StaticTrial):
                     "world": world,
                     "condition": EXPERIMENT_CONDITION,
                     "participant_ids": participant_ids,
+                    "show_algorithmic_advice": config["show_algorithmic_advice"],
                 },
                 page=LiveGamePage(
                     "game",
