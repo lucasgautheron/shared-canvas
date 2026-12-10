@@ -26,7 +26,7 @@ from sqlalchemy.orm.exc import NoResultFound
 from . import game, lobby, policy_advice, tutorial
 
 EXPERIMENT_CONDITION = "social"
-ADVICE_MODE = "collective"  # "none", "collective", or "individualistic"
+ADVICE_MODE = "individualistic"  # "none", "collective", or "individualistic"
 policy_advice.validate_mode(ADVICE_MODE)
 game.configure_experiment(EXPERIMENT_CONDITION)
 

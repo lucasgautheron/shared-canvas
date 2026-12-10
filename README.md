@@ -49,8 +49,8 @@ not configure the experiment.
 Set `ADVICE_MODE` in `experiment.py` for a new experiment:
 
 - `"none"`: no steering arrow or advice practice.
-- `"collective"` (default): give less credit when multiple live cars cover the same opportunity.
-- `"individualistic"`: score each live car’s coverage without penalizing overlap.
+- `"collective"`: give less credit when multiple live cars cover the same opportunity.
+- `"individualistic"` (default): score each live car’s coverage without penalizing overlap.
 
 Both enabled modes add the same tutorial step with a fixed practice
 waypoint. The arrow shifts from green to yellow, orange, and red as your
