@@ -37,21 +37,26 @@ Set `EXPERIMENT_CONDITION` in `experiment.py` before starting the server or
 running `psynet test local`: `social` (default, replay cars), `asocial`
 (no other cars), or `live` (live participants without replay cars).
 
-`HUMAN_COUNT` sets the total number of human drivers per scored round,
-including the participant. `None` uses the condition's default: one in
-`asocial` or `social`, two in `live`. `asocial` requires exactly one human
-and no bots. `social` supports 1–6 humans alongside replay cars; `live`
-supports 2–6 humans without replays. `BOT_COUNT` is separate in both modes.
-Rounds wait for the full human group.
+`HUMAN_COUNT` is the total of live human seats (including you) and replay
+tracks. It does not include bots.
+
+- `asocial`: one live human, no replays or bots.
+- `social`: one live human. `HUMAN_COUNT` (1–17) includes that player,
+  so `HUMAN_COUNT = 5` allows up to four replay tracks. Tracks appear
+  only when their recordings are active.
+- `live`: `HUMAN_COUNT` sets the live seats (2–6, default 2); no replays.
+
+Leaving `HUMAN_COUNT = None` in social mode keeps the default limit of 16
+replay tracks. Rounds wait only for the configured live humans.
 
 For a browser check, run `psynet debug local --legacy --isolated --no-browsers`.
 With Playwright installed, run `npx playwright test tests/participant-flow.spec.js`
 using the printed single-recruitment URL as `PSYNET_AD_URL`. To include scored
 rounds, set `SHARED_CANVAS_E2E=1` and set `SHARED_CANVAS_CONDITION` to the
 matching condition for Playwright. This variable selects tests only; it does
-not configure the experiment. Also set `SHARED_CANVAS_E2E_HUMAN_COUNT` if
-the server uses a non-default human count, and use that many browser
-contexts or separate browser profiles to play.
+not configure the experiment. If the server uses a non-default count, set
+`SHARED_CANVAS_E2E_HUMAN_COUNT` to the server's `HUMAN_COUNT`. Use one browser
+profile or context per live seat.
 
 ## Algorithmic advice
 

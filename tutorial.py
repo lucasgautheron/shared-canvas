@@ -16,9 +16,6 @@ def tutorial_steps(
 ) -> list[str]:
     """Return the tutorial steps enabled for the selected condition."""
 
-    if condition is None:
-        condition = game.EXPERIMENT_CONDITION
-
     steps = [
         "movement",
         "overview_map",
@@ -27,10 +24,15 @@ def tutorial_steps(
         "landing_zone_medium",
         "landing_zone_high",
     ]
-    if condition in {"social", "live"}:
+    has_other_humans = (
+        game.has_other_human_drivers()
+        if condition is None
+        else condition in {"social", "live"}
+    )
+    if has_other_humans:
         steps.append("other_car")
-        if show_autonomous_car:
-            steps.append("autonomous_car")
+    if show_autonomous_car:
+        steps.append("autonomous_car")
     if show_algorithmic_advice:
         steps.append("advice")
     return steps
@@ -85,6 +87,9 @@ class TutorialControl(game.GameAssets, Control):
             "mode": "tutorial",
             "experiment_condition": game.EXPERIMENT_CONDITION,
             "show_algorithmic_advice": self.show_algorithmic_advice,
+            "show_other_drivers": any(
+                step in self.steps for step in ("other_car", "autonomous_car")
+            ),
             "role": player["label"],
             "participant_id": participant_id,
             "canvas_size": game.CANVAS_SIZE,

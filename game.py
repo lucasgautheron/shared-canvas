@@ -51,7 +51,8 @@ SEND_INTERVAL_MS = 100
 DRAW_INTERVAL_MS = 25
 COIN_RADIUS = 10
 COIN_BONUS = 0.10
-STORM_CHASER_TRACK_COUNT = 16
+DEFAULT_REPLAY_TRACK_COUNT = 16
+REPLAY_TRACK_COUNT = 0
 CHASER_TRACK_VISIBLE_MS = 30 * 60 * 1000
 LOBBY_PAGE_LABEL = "canvas_lobby"
 LOBBY_MAX_PLAYER_SPEED = 80
@@ -69,28 +70,37 @@ _TEMPLATES = Environment(
 )
 
 
-def human_group_size(condition: str, human_count: int | None = None) -> int:
-    """Resolve the total number of humans in a round, including the participant."""
+def human_driver_counts(
+    condition: str, human_count: int | None = None
+) -> tuple[int, int]:
+    """Resolve how many live seats and replay tracks the condition uses."""
     if condition not in EXPERIMENT_CONDITIONS:
         raise ValueError(f"Unknown experiment condition: {condition!r}")
+    minimum, maximum = {
+        "asocial": (1, 1),
+        "social": (1, 1 + DEFAULT_REPLAY_TRACK_COUNT),
+        "live": (LIVE_GROUP_SIZE, len(PLAYER_COLORS)),
+    }[condition]
     if human_count is None:
-        return LIVE_GROUP_SIZE if condition == "live" else 1
-    if type(human_count) is not int or not 1 <= human_count <= len(PLAYER_COLORS):
-        raise ValueError(f"HUMAN_COUNT must be an integer from 1 to {len(PLAYER_COLORS)}")
-    if condition == "asocial" and human_count != 1:
-        raise ValueError("HUMAN_COUNT must be 1 in asocial mode")
-    if condition == "live" and human_count < 2:
-        raise ValueError("HUMAN_COUNT must be at least 2 in live mode")
-    return human_count
+        human_count = maximum if condition == "social" else minimum
+    if type(human_count) is not int or not minimum <= human_count <= maximum:
+        allowed = str(minimum) if minimum == maximum else f"{minimum} to {maximum}"
+        raise ValueError(f"HUMAN_COUNT must be {allowed} (integer) in {condition} mode")
+    return (1, human_count - 1) if condition == "social" else (human_count, 0)
 
 
 def configure_experiment(condition: str, human_count: int | None = None) -> None:
     """Set the fixed group size on both the timeline and the game runner."""
-    group_size = human_group_size(condition, human_count)
-    global EXPERIMENT_CONDITION, GROUP_SIZE
+    group_size, replay_count = human_driver_counts(condition, human_count)
+    global EXPERIMENT_CONDITION, GROUP_SIZE, REPLAY_TRACK_COUNT
     EXPERIMENT_CONDITION = condition
     GROUP_SIZE = group_size
+    REPLAY_TRACK_COUNT = replay_count
     GroupCanvasGame.min_players = GroupCanvasGame.max_players = max(2, group_size)
+
+
+def has_other_human_drivers():
+    return GROUP_SIZE > 1 or REPLAY_TRACK_COUNT > 0
 
 
 def get_world_nodes():
@@ -482,7 +492,6 @@ class LobbyControl(GameAssets, Control):
         return {
             "mode": "lobby",
             "experiment_condition": EXPERIMENT_CONDITION,
-            "human_count": GROUP_SIZE,
             "role": pose["label"],
             "participant_id": pose["participant_id"],
             "canvas_size": CANVAS_SIZE,
@@ -545,7 +554,7 @@ class GameTrial(StaticTrial):
         )
         config = {
             "experiment_condition": EXPERIMENT_CONDITION,
-            "human_count": GROUP_SIZE,
+            "show_other_drivers": has_other_human_drivers() or bot_count > 0,
             "show_algorithmic_advice": advice_mode != "none",
             "world_id": world["world_id"],
             "world_url": self.assets["world"].url,
@@ -561,7 +570,7 @@ class GameTrial(StaticTrial):
             "max_player_speed": world["max_player_speed"],
             "speed_limit_mph": world["speed_limit_mph"],
             "projection": world["projection"],
-            "storm_chaser_track_count": STORM_CHASER_TRACK_COUNT,
+            "storm_chaser_track_count": REPLAY_TRACK_COUNT,
             "chaser_track_visible_ms": CHASER_TRACK_VISIBLE_MS,
             "timing": {
                 key: world[key]

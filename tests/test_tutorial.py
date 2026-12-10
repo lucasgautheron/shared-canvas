@@ -24,8 +24,11 @@ def test_advice_practice_is_optional_and_last(condition):
 
 @pytest.mark.parametrize("mode", ["none", "collective", "individualistic"])
 @pytest.mark.parametrize("bot_count", [0, 2])
-def test_tutorial_control_and_bot_share_steps(monkeypatch, mode, bot_count):
+@pytest.mark.parametrize("replay_count", [0, 3])
+def test_tutorial_control_and_bot_share_steps(monkeypatch, mode, bot_count, replay_count):
     monkeypatch.setattr(tutorial.game, "EXPERIMENT_CONDITION", "social")
+    monkeypatch.setattr(tutorial.game, "GROUP_SIZE", 1)
+    monkeypatch.setattr(tutorial.game, "REPLAY_TRACK_COUNT", replay_count)
     participant = SimpleNamespace(id=1)
     experiment = SimpleNamespace(var={"advice_mode": mode, "bot_count": bot_count})
     page = tutorial.tutorial_page(experiment, participant)
@@ -36,11 +39,14 @@ def test_tutorial_control_and_bot_share_steps(monkeypatch, mode, bot_count):
     assert config["show_algorithmic_advice"] is enabled
     assert config["tutorial"]["steps"] == answer["completed_steps"]
     assert ("advice" in answer["completed_steps"]) is enabled
-    expected_tail = ["other_car", *(["autonomous_car"] if bot_count else [])]
+    expected_tail = ["other_car"] if replay_count else []
+    if bot_count:
+        expected_tail.append("autonomous_car")
     if enabled:
         expected_tail.append("advice")
     assert answer["completed_steps"][6:] == expected_tail
     assert set(answer["step_elapsed_ms"]) == set(answer["completed_steps"])
+    assert config["show_other_drivers"] is bool(replay_count or bot_count)
 
 
 @pytest.mark.parametrize("mode", [None, "legacy", "unknown"])

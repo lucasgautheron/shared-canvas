@@ -1,7 +1,7 @@
 {% macro game_control(params) %}
 {% set is_lobby = params.canvas_config.mode == "lobby" %}
 {% set is_tutorial = params.canvas_config.mode == "tutorial" %}
-{% set has_live_peers = params.canvas_config.human_count|default(1) > 1 %}
+{% set has_live_peers = params.canvas_config.experiment_condition == "live" %}
 {% set unrevealed = " tutorial-unrevealed" if is_tutorial else "" %}
 <div class="canvas-shell{% if is_tutorial %} tutorial-shell{% endif %}">
   {% if is_tutorial %}
@@ -85,7 +85,7 @@
             <span class="legend-participant legend-participant-you" aria-hidden="true"></span>
             <span>You</span>
           </span>
-          {% if params.canvas_config.experiment_condition != "asocial" %}
+          {% if params.canvas_config.show_other_drivers|default(params.canvas_config.experiment_condition != "asocial") %}
           <span id="other-drivers-legend" class="legend-item{{ unrevealed }}">
             <span class="legend-participant-row" aria-hidden="true">
               <span class="legend-participant legend-participant-other legend-participant-other-1"></span>

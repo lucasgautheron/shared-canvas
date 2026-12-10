@@ -70,6 +70,7 @@
       "landing_zone_medium": ["landing-zone-legend", "medium-zone-legend"],
       "landing_zone_high": ["high-zone-legend"],
       "other_car": ["other-drivers-legend"],
+      "autonomous_car": ["other-drivers-legend"],
     };
     var overviewMap = document.getElementById("overview-map");
     var overviewLabel = document.getElementById("overview-label");

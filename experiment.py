@@ -27,7 +27,7 @@ from . import driving_bots, game, lobby, policy_advice, tutorial
 
 EXPERIMENT_CONDITION = "social"
 ADVICE_MODE = "individualistic"  # "none", "collective", or "individualistic"
-HUMAN_COUNT = None  # Total humans per round; None uses 2 in live, 1 otherwise.
+HUMAN_COUNT = None  # Live humans plus replay tracks; None keeps the mode default.
 BOT_COUNT = 0
 BOT_ALGORITHM = "individualistic"  # "collective" or "individualistic"
 policy_advice.validate_mode(ADVICE_MODE)
@@ -39,9 +39,9 @@ def _introduction_page() -> InfoPage:
     """Build condition-specific instructions with one sentence per paragraph."""
 
     condition_paragraph = (
-        "You will play by yourself."
-        if EXPERIMENT_CONDITION == "asocial"
-        else "Other drivers will also be on the map."
+        "Other drivers will also be on the map."
+        if game.has_other_human_drivers() or BOT_COUNT > 0
+        else "You will play by yourself."
     )
 
     content = tags.div()
@@ -88,7 +88,7 @@ class Exp(psynet.experiment.Experiment):
         "send_interval_ms": game.SEND_INTERVAL_MS,
         "draw_interval_ms": game.DRAW_INTERVAL_MS,
         "coin_bonus": game.COIN_BONUS,
-        "storm_chaser_track_count": game.STORM_CHASER_TRACK_COUNT,
+        "storm_chaser_track_count": game.REPLAY_TRACK_COUNT,
         "chaser_track_visible_ms": game.CHASER_TRACK_VISIBLE_MS,
         "soft_max_experiment_payment": 1000.0,
         "hard_max_experiment_payment": 1100.0,
@@ -116,7 +116,7 @@ class Exp(psynet.experiment.Experiment):
         StaticTrialMaker(
             id_="game_worlds",
             trial_class=(
-                game.GroupGameTrial if game.GROUP_SIZE > 1 else game.GameTrial
+                game.GroupGameTrial if EXPERIMENT_CONDITION == "live" else game.GameTrial
             ),
             nodes=game.get_world_nodes,
             expected_trials_per_participant=game.SESSION_TRIALS_PER_PARTICIPANT,
@@ -141,7 +141,7 @@ class Exp(psynet.experiment.Experiment):
             participant = cls.get_participant_from_unique_id(body["unique_id"])
         except NoResultFound:
             abort(401)
-        if game.GROUP_SIZE == 1:
+        if EXPERIMENT_CONDITION != "live":
             return {"active": False, "peers": {}}
         try:
             pose = lobby.LobbyPose.model_validate(body.get("pose"))

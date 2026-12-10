@@ -1,9 +1,7 @@
 /* global Game3D, THREE */
 
 function startLobby(canvas, psynet) {
-  if ((canvas.human_count ?? (canvas.experiment_condition === "live" ? 2 : 1)) < 2) {
-    return Game3D.start(canvas).cleanup;
-  }
+  if (canvas.experiment_condition !== "live") return Game3D.start(canvas).cleanup;
 
   const controller = new AbortController();
   let busy = false;

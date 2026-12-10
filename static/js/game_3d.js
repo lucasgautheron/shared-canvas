@@ -211,7 +211,7 @@
       var isPreview = cfg.mode === "preview";
       var experimentCondition = String(cfg.experiment_condition || "live");
       var usesReplayCars = !isLobby && !isTutorial && experimentCondition === "social";
-      var hasLivePeers = (cfg.human_count ?? (experimentCondition === "live" ? 2 : 1)) > 1;
+      var hasLivePeers = experimentCondition === "live";
       var participantId = String(cfg.participant_id ?? "");
       var canvas = document.getElementById("game-canvas");
       canvas.dataset.worldId = cfg.world_id || "";

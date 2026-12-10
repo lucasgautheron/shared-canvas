@@ -149,7 +149,8 @@ def driving_game(
     targets=(),
     start=True,
 ):
-    humans = canvas.human_group_size(condition, humans)
+    if humans is None:
+        humans, _ = canvas.human_driver_counts(condition)
     return LocalGame(
         canvas.GroupCanvasGame if humans > 1 else canvas.CanvasGame,
         players=humans,
@@ -213,26 +214,41 @@ def test_asocial_rejects_bots_and_only_shows_the_participant():
 
 
 @pytest.mark.parametrize(
-    ("condition", "default"), [("asocial", 1), ("social", 1), ("live", 2)]
+    ("condition", "count", "expected"),
+    [
+        ("asocial", None, (1, 0)),
+        ("social", None, (1, 16)),
+        ("live", None, (2, 0)),
+        ("live", 5, (5, 0)),
+        ("social", 5, (1, 4)),
+        ("social", 1, (1, 0)),
+        ("social", 17, (1, 16)),
+    ],
 )
-def test_default_human_group_size(condition, default):
-    assert canvas.human_group_size(condition) == default
+def test_human_count_resolves_to_live_seats_or_replay_tracks(condition, count, expected):
+    assert canvas.human_driver_counts(condition, count) == expected
 
 
 @pytest.mark.parametrize(
     ("condition", "count"),
-    [("asocial", 2), ("live", 1), ("social", True), ("social", 0), ("live", 7)],
+    [
+        ("asocial", 2),
+        ("live", 1),
+        ("social", True),
+        ("social", 0),
+        ("live", 7),
+        ("social", 18),
+    ],
 )
 def test_incompatible_human_group_sizes_are_rejected(condition, count):
     with pytest.raises(ValueError, match="HUMAN_COUNT"):
-        canvas.human_group_size(condition, count)
+        canvas.human_driver_counts(condition, count)
 
 
-@pytest.mark.parametrize("condition", ["social", "live"])
-def test_three_humans_share_a_round_and_resume_with_bots(monkeypatch, condition):
+def test_three_humans_share_a_round_and_resume_with_bots(monkeypatch):
     monkeypatch.setattr(canvas.GroupCanvasGame, "min_players", 3)
     monkeypatch.setattr(canvas.GroupCanvasGame, "max_players", 3)
-    game = driving_game(condition=condition, humans=3)
+    game = driving_game(condition="live", humans=3)
     assert len(game.outcome()["participant_ids"]) == 3
     before = game.view(0)["players"]
     assert set(before) == {"0", "1", "2", "driver:1", "driver:2"}
