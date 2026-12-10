@@ -13,6 +13,7 @@
   var WORLD_SCALE = 48;
   var GRID_DIVISIONS = 640;
   var MAX_MAP_STORMS = 1200;
+  var MAP_SIGHTING_SIZE = 10;
   var OVERVIEW_HEIGHT_RATIO = 0.54;
   var MAP_FOLLOW_MARGIN_RATIO = 0.3;
   var REWARD_CYLINDER_HEIGHT = 84;
@@ -26,6 +27,8 @@
   var TUTORIAL_ARROW_BOB_PERIOD_MS = 1600;
   var TUTORIAL_ARROW_BOB_WORLD_AMPLITUDE = 4;
   var TUTORIAL_CUE_BLINK_PERIOD_MS = 800;
+  var ADVICE_TARGET_RADIUS = 3;
+  var TUTORIAL_ADVICE_TARGET_DISTANCE = 18;
   var CHASER_TRACK_COLORS = ["#2563eb", "#7c3aed", "#0891b2", "#db2777", "#059669", "#ea580c"];
 
   function clamp(value, low, high) {
@@ -39,15 +42,14 @@
     return Number.isFinite(parsed) ? parsed : fallback;
   }
 
-  function potentialCssColor(vil) {
-    return interpolateCssColor([
-      [0, "#377eb8"],
-      [13.08, "#4daf4a"],
-      [32.69, "#ffcc33"],
-      [58.85, "#ff7f00"],
-      [85, "#e41a1c"],
-    ], vil);
-  }
+  // Match the five samples in the tutorial and status-bar legends.
+  var SIGHTING_COLOR_STOPS = [
+    [0, "#ffffff"],
+    [13.08, "#fcbba1"],
+    [32.69, "#fc9272"],
+    [58.85, "#fb6a4a"],
+    [85, "#cb181d"],
+  ];
 
   function zoneCssColor(eventName) {
     var event = String(eventName || "").toLowerCase();
@@ -61,7 +63,7 @@
   }
 
   function interpolateCssColor(stops, value) {
-    if (value == null || Number.isNaN(Number(value))) return "#377eb8";
+    if (value == null || Number.isNaN(Number(value))) return stops[0][1];
     var numeric = Number(value);
     if (numeric <= stops[0][0]) return stops[0][1];
     for (var i = 1; i < stops.length; i++) {
@@ -76,6 +78,10 @@
       }
     }
     return stops[stops.length - 1][1];
+  }
+
+  function potentialCssColor(vil) {
+    return interpolateCssColor(SIGHTING_COLOR_STOPS, vil);
   }
 
   function makeCar(color, scale) {
@@ -213,6 +219,7 @@
         : null;
       var adviceArrow = adviceCompass?.querySelector("svg");
       var adviceTarget = null;
+      var tutorialAdviceTarget = null;
       var speedGauge = document.getElementById("speed-gauge");
       var speedGaugeFill = document.getElementById("speed-gauge-fill");
       var speedGaugeValue = document.getElementById("speed-gauge-value");
@@ -499,6 +506,7 @@
       function submitTutorialAnswer(now) {
         if (submitted) return;
         submitted = true;
+        updateAdviceCompass();
         stopLoops();
         psynet.nextPage({
           completed_tutorial: true,
@@ -617,6 +625,9 @@
       }
 
       function placeTutorialTarget(step) {
+        tutorialAdviceTarget = step === "advice"
+          ? tutorialTargetFromCurrentPosition(TUTORIAL_ADVICE_TARGET_DISTANCE)
+          : null;
         if (step === "airdrop") {
           moveTutorialReward(tutorialTargetFromCurrentPosition(
             Number(tutorialCfg.reward_target_distance || 8)
@@ -864,11 +875,13 @@
 
       function updateAdviceCompass() {
         if (!adviceArrow) return;
-        var dx = adviceTarget?.x - own.x;
-        var dy = adviceTarget?.y - own.y;
+        var target = isTutorial ? tutorialAdviceTarget : adviceTarget;
+        var dx = target?.x - own.x;
+        var dy = target?.y - own.y;
         // Canvas +y points south. Positive screen rotation is clockwise,
         // and the unrotated arrow already points toward the car's nose.
-        adviceCompass.hidden = !gameStarted || !(Math.hypot(dx, dy) > 3);
+        adviceCompass.hidden = !gameStarted || submitted ||
+          !(Math.hypot(dx, dy) > ADVICE_TARGET_RADIUS);
         if (!adviceCompass.hidden) {
           var delta = Math.atan2(dy, dx) - own.heading;
           var turn = Math.atan2(Math.sin(delta), Math.cos(delta));
@@ -1283,6 +1296,11 @@
         } else if (
           step === "landing_zone_high" &&
           reachedTutorialZone(true)
+        ) {
+          advanceTutorial(now);
+        } else if (
+          step === "advice" &&
+          reachedTutorialHint(tutorialAdviceTarget, ADVICE_TARGET_RADIUS)
         ) {
           advanceTutorial(now);
         }
@@ -1827,10 +1845,7 @@
           var point = entry.point;
           var screen = entry.screen;
           var vil = point[4];
-          var size = 0.75 * Math.max(
-            8,
-            Math.min(cfg.player_radius * 1.6, 7 + Number(vil || 0) * 0.12)
-          );
+          var size = MAP_SIGHTING_SIZE;
           var half = size / 2;
           overviewCtx.save();
           overviewCtx.globalAlpha = tutorialCueAlpha(
@@ -1840,7 +1855,7 @@
           );
           overviewCtx.fillStyle = potentialCssColor(vil);
           overviewCtx.fillRect(screen.x - half, screen.y - half, size, size);
-          overviewCtx.strokeStyle = "rgba(255, 255, 255, 0.75)";
+          overviewCtx.strokeStyle = "rgba(34, 51, 77, 0.65)";
           overviewCtx.lineWidth = 1;
           overviewCtx.strokeRect(screen.x - half, screen.y - half, size, size);
           overviewCtx.restore();
@@ -2023,6 +2038,23 @@
         return true;
       }
 
+      function drawTutorialAdviceTarget() {
+        if (!tutorialAdviceTarget) return;
+        var screen = worldToMap(tutorialAdviceTarget.x, tutorialAdviceTarget.y);
+        var radius = Math.max(5, ADVICE_TARGET_RADIUS * mapScreenScale());
+        if (!isOnMap(screen, radius + 3)) return;
+        overviewCtx.save();
+        overviewCtx.beginPath();
+        overviewCtx.arc(screen.x, screen.y, radius, 0, Math.PI * 2);
+        overviewCtx.strokeStyle = "#ffffff";
+        overviewCtx.lineWidth = 5;
+        overviewCtx.stroke();
+        overviewCtx.strokeStyle = "#166534";
+        overviewCtx.lineWidth = 2.5;
+        overviewCtx.stroke();
+        overviewCtx.restore();
+      }
+
       function drawTutorialMapArrows() {
         if (!isTutorial) return;
         var step = currentTutorialStep();
@@ -2141,6 +2173,7 @@
         overviewCtx.restore();
         overviewCtx.save();
         overviewCtx.filter = "none";
+        drawTutorialAdviceTarget();
         drawTutorialMapArrows();
         overviewCtx.restore();
       }
@@ -2159,7 +2192,6 @@
           return;
         }
         integrateOwnPlayer(now);
-        updateAdviceCompass();
         updateSpeedGauge();
         var t = isLobby ? 0 : gameTime(now);
         if (!isLobby) {
@@ -2172,6 +2204,7 @@
           updateRewards(t);
           updateZoneMeshes(t);
         }
+        updateAdviceCompass();
         updateCars(now);
         updateTutorialCueBlink(now);
         updateCameras();

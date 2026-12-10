@@ -8,7 +8,9 @@ from psynet.participant import Participant
 from . import game
 
 
-def tutorial_steps(condition: str | None = None) -> list[str]:
+def tutorial_steps(
+    condition: str | None = None, *, show_algorithmic_advice: bool
+) -> list[str]:
     """Return the tutorial steps enabled for the selected condition."""
 
     if condition is None:
@@ -24,6 +26,8 @@ def tutorial_steps(condition: str | None = None) -> list[str]:
     ]
     if condition in {"social", "live"}:
         steps.append("other_car")
+    if show_algorithmic_advice:
+        steps.append("advice")
     return steps
 
 
@@ -42,10 +46,10 @@ def tutorial_player(participant_id: int) -> dict:
     }
 
 
-def tutorial_answer(participant_id: int) -> dict:
+def tutorial_answer(participant_id: int, *, show_algorithmic_advice: bool) -> dict:
     """Return the structured tutorial answer used by PsyNet bots."""
 
-    steps = tutorial_steps()
+    steps = tutorial_steps(show_algorithmic_advice=show_algorithmic_advice)
     return {
         "completed_tutorial": True,
         "experiment_condition": game.EXPERIMENT_CONDITION,
@@ -60,8 +64,9 @@ class TutorialControl(game.GameAssets, Control):
     external_template = "game.html"
     macro = "game_control"
 
-    def __init__(self, participant):
+    def __init__(self, participant, *, show_algorithmic_advice: bool):
         self.participant = participant
+        self.show_algorithmic_advice = show_algorithmic_advice
         super().__init__(show_next_button=False)
 
     @property
@@ -80,6 +85,7 @@ class TutorialControl(game.GameAssets, Control):
         return {
             "mode": "tutorial",
             "experiment_condition": game.EXPERIMENT_CONDITION,
+            "show_algorithmic_advice": self.show_algorithmic_advice,
             "role": player["label"],
             "participant_id": participant_id,
             "canvas_size": game.CANVAS_SIZE,
@@ -122,7 +128,9 @@ class TutorialControl(game.GameAssets, Control):
                 "game_end_ms": 10 * 60 * 1000,
             },
             "tutorial": {
-                "steps": tutorial_steps(),
+                "steps": tutorial_steps(
+                    show_algorithmic_advice=self.show_algorithmic_advice
+                ),
                 "intro_duration_ms": 5_000,
                 "cue_blink_period_ms": 800,
                 "overview_play_duration_ms": 4_000,
@@ -152,16 +160,20 @@ class TutorialControl(game.GameAssets, Control):
         return raw_answer
 
     def get_bot_response(self, experiment, bot, page, prompt):
-        return tutorial_answer(bot.id)
+        return tutorial_answer(
+            bot.id, show_algorithmic_advice=self.show_algorithmic_advice
+        )
 
 
-def tutorial_page(participant: Participant):
+def tutorial_page(experiment, participant: Participant):
     """Show the condition-aware guided driving tutorial."""
 
     return ModularPage(
         game.TUTORIAL_PAGE_LABEL,
         "",
-        TutorialControl(participant),
+        TutorialControl(
+            participant, show_algorithmic_advice=experiment.var.show_algorithmic_advice
+        ),
         save_answer="guided_driving_tutorial",
         time_estimate=150,
         requires_full_page_reload=True,

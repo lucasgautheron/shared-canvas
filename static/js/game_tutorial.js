@@ -15,11 +15,11 @@
     },
     overview_map: {
       title: "Use the overview map",
-      instruction: "The overview map in the upper right shows a wider area around your car. It will display airplane sightings, potential landing zones, airdrops, and other drivers.",
+      instruction: "The overview map in the upper right shows a wider area around your car. The bar shows what the map symbols mean.",
     },
     airplane_sighting: {
       title: "Drive to an airplane sighting",
-      instruction: "Airplane sightings appear on the overview map. They are indicated by squares reflecting their degree of confidence. Follow the arrow and drive to the highlighted square.",
+      instruction: "Squares on the overview map mark airplane sightings. White means low confidence; red means high confidence. Follow the arrow and drive to the highlighted square.",
     },
     landing_zone_medium: {
       title: "Drive to a possible landing zone",
@@ -32,6 +32,10 @@
     other_car: {
       title: "Watch for other cars",
       instruction: "Other cars may move through the same space.",
+    },
+    advice: {
+      title: "Follow the suggested direction",
+      instruction: "During the game, this arrow will suggest a direction to drive. For practice, follow it to the marked spot on the map.",
     },
   };
 
@@ -53,15 +57,16 @@
     var instruction = document.getElementById("tutorial-instruction");
     var driveKeys = document.getElementById("tutorial-drive-keys");
     var timer = document.getElementById("tutorial-timer");
-    var sightingScale = document.getElementById("tutorial-sighting-scale");
+    var gameCountdown = document.getElementById("game-countdown");
     var continueButton = document.getElementById("tutorial-continue");
-    var bonusDisplay = document.getElementById("bonus-display");
-    var airdropLegend = document.getElementById("airdrop-legend");
-    var sightingLegend = document.getElementById("sighting-legend");
-    var landingZoneLegend = document.getElementById("landing-zone-legend");
-    var mediumZoneLegend = document.getElementById("medium-zone-legend");
-    var highZoneLegend = document.getElementById("high-zone-legend");
-    var participantLegend = document.getElementById("participant-legend");
+    var toolbarReveals = {
+      "overview_map": ["participant-legend"],
+      "airdrop": ["bonus-display", "airdrop-legend"],
+      "airplane_sighting": ["sighting-legend"],
+      "landing_zone_medium": ["landing-zone-legend", "medium-zone-legend"],
+      "landing_zone_high": ["high-zone-legend"],
+      "other_car": ["other-drivers-legend"],
+    };
     var overviewMap = document.getElementById("overview-map");
     var overviewLabel = document.getElementById("overview-label");
     var overviewZoomKeys = document.getElementById("overview-zoom-keys");
@@ -76,38 +81,6 @@
 
     function isObserving(now) {
       return currentStep() != null && elapsed(now) < introDurationMs;
-    }
-
-    function hasReached(step) {
-      var index = steps.indexOf(step);
-      return index >= 0 && stepIndex >= index;
-    }
-
-    function updateToolbar() {
-      var showBonus = hasReached("airdrop");
-      var showSightings = hasReached("airplane_sighting");
-      var showMediumZone = hasReached("landing_zone_medium");
-      var showHighZone = hasReached("landing_zone_high");
-      var showParticipants = steps.indexOf("other_car") >= 0
-        ? hasReached("other_car")
-        : hasReached("overview_map");
-      if (bonusDisplay) bonusDisplay.classList.toggle("hidden", !showBonus);
-      if (airdropLegend) airdropLegend.classList.toggle("hidden", !showBonus);
-      if (sightingLegend) {
-        sightingLegend.classList.toggle("hidden", !showSightings);
-      }
-      if (landingZoneLegend) {
-        landingZoneLegend.classList.toggle("hidden", !showMediumZone);
-      }
-      if (mediumZoneLegend) {
-        mediumZoneLegend.classList.toggle("hidden", !showMediumZone);
-      }
-      if (highZoneLegend) {
-        highZoneLegend.classList.toggle("hidden", !showHighZone);
-      }
-      if (participantLegend) {
-        participantLegend.classList.toggle("hidden", !showParticipants);
-      }
     }
 
     function renderCopy() {
@@ -132,12 +105,6 @@
       if (driveKeys) {
         driveKeys.classList.toggle("hidden", step !== "movement");
       }
-      if (sightingScale) {
-        sightingScale.classList.toggle(
-          "hidden",
-          step !== "airplane_sighting"
-        );
-      }
       if (continueButton) continueButton.classList.add("hidden");
       if (overviewMap) {
         overviewMap.classList.toggle("tutorial-hidden", step === "movement");
@@ -151,7 +118,9 @@
           step === "movement"
         );
       }
-      updateToolbar();
+      (toolbarReveals[step] || []).forEach(function (id) {
+        document.getElementById(id)?.classList.remove("tutorial-unrevealed");
+      });
     }
 
     function update(now) {
@@ -160,14 +129,19 @@
       var observing = isObserving(now);
       if (panel) panel.classList.toggle("observing", observing);
       options.canvas.dataset.tutorialFrozen = String(observing);
+      if (!observing && stepIndex === steps.length - 1 &&
+          gameCountdown?.classList.contains("tutorial-unrevealed")) {
+        gameCountdown.classList.remove("tutorial-unrevealed");
+        instruction?.append(" Time left shows the countdown in scored rounds.");
+      }
       if (timer) {
         if (step === "other_car") {
           var finalRemaining = Math.max(
             0,
             Math.ceil((finalCarDurationMs - stepElapsed) / 1000)
           );
-          timer.textContent =
-            "Tutorial ends in " + String(finalRemaining) + " s";
+          var label = steps[stepIndex + 1] ? "Next step in " : "Tutorial ends in ";
+          timer.textContent = label + String(finalRemaining) + " s";
           timer.classList.remove("hidden");
         } else if (observing) {
           var introRemaining = Math.max(

@@ -256,6 +256,7 @@ class CanvasGame(LiveGame):
             state["advice"] = {
                 "model": policy_advice.MODEL["version"],
                 "lambda_fit": policy_advice.MODEL["lambda_fit"],
+                "rho": policy_advice.MODEL["rho"],
                 "projection": world["projection"],
                 "raw_start_ms": world["raw_time_min_ms"],
                 "raw_end_ms": world["raw_time_max_ms"],
@@ -324,6 +325,8 @@ class CanvasGame(LiveGame):
             outcome["algorithmic_advice"] = {
                 "model": advice["model"], "lambda_fit": advice["lambda_fit"]
             }
+            if "rho" in advice:
+                outcome["algorithmic_advice"]["rho"] = advice["rho"]
         return outcome
 
     def answer(self, outcome, reason, player):

@@ -31,30 +31,43 @@ uv pip install -r constraints.txt
 python -m pytest tests/test_lake_geometry.py tests/test_live_game.py tests/test_lobby_presence.py
 node --test tests/game_collision.test.js
 psynet test local
-SHARED_CANVAS_CONDITION=asocial psynet test local
-SHARED_CANVAS_CONDITION=live psynet test local
 ```
 
-`SHARED_CANVAS_CONDITION` selects `social` (default, replay cars), `asocial`
-(no other cars), or `live` (paired participants). It must have the same value
-in the web and runner processes. For a browser check, launch that condition
-with `psynet debug local --legacy --isolated --no-browsers`. With Playwright
-installed, run `npx playwright test tests/participant-flow.spec.js` using
-the printed single-recruitment URL as `PSYNET_AD_URL`. Set
-`SHARED_CANVAS_E2E=1` and the matching `SHARED_CANVAS_CONDITION` in the
-Playwright environment to include scored rounds.
+Set `EXPERIMENT_CONDITION` in `experiment.py` before starting the server or
+running `psynet test local`: `social` (default, replay cars), `asocial`
+(no other cars), or `live` (paired participants).
+
+For a browser check, run `psynet debug local --legacy --isolated --no-browsers`.
+With Playwright installed, run `npx playwright test tests/participant-flow.spec.js`
+using the printed single-recruitment URL as `PSYNET_AD_URL`. To include scored
+rounds, set `SHARED_CANVAS_E2E=1` and set `SHARED_CANVAS_CONDITION` to the
+matching condition for Playwright. This variable selects tests only; it does
+not configure the experiment.
 
 ## Algorithmic advice
 
-Set `SHOW_ALGORITHMIC_ADVICE = True` in `experiment.py` before starting a new
-experiment to display a steering arrow in scored rounds. It is off by default
-and does not change driving controls or payouts. The arrow shifts from green
+`SHOW_ALGORITHMIC_ADVICE` in `experiment.py` controls the steering arrow in
+scored rounds and adds a final tutorial step for following it to a practice
+waypoint. The practice arrow does not use the advice model. Advice is enabled
+on this branch and does not change driving controls or payouts. The arrow shifts from green
 to yellow, orange, and red as your heading turns away from the target.
 The runner updates private targets every five minutes of weather time from
-currently issued warnings and live participant positions. Prerecorded cars are
-not inputs. The collective incentive policy (`lambda_fit = 0`) in
-`models/joint_advice.json` was fitted with five cars; the experiment uses the
-same parameters to advise its one or two active seats.
+currently issued warnings, the latest causal forecast, and live participant
+positions. Prerecorded cars are not inputs. `reachable_interval_v1` blends
+current warning coverage with coverage along proposed paths over the
+forecast timeline (`rho = 0.25`, collective `lambda_fit = 0`). It was fitted
+in five-car replays and here advises the one or two live seats.
+
+`models/reachable_advice_v1/` contains the private forecast tables for the
+bundled round windows and a manifest with the frozen model parameters.
+The runner retrieves the most recent issued table, then runs the NumPy
+dispatcher; it does not run PyTorch or serve the tables to the browser.
+Without a usable forecast it uses the same dispatcher's current-warning
+term. To refresh after changing the weather archives, run
+`python -m simulations.policy.export_reachable_advice ~/Documents/shared-canvas`
+from the tornado analysis repository using its model environment and this
+experiment's `.venv` for archive parsing. The export also refreshes the
+shared `reachable_dispatch.py` inference source.
 
 ## Scored-round exports
 

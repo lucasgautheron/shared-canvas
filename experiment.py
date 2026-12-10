@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import csv
 import json
-import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import ClassVar
@@ -26,8 +25,8 @@ from sqlalchemy.orm.exc import NoResultFound
 
 from . import game, lobby, tutorial
 
-EXPERIMENT_CONDITION = os.environ.get("SHARED_CANVAS_CONDITION", "social")
-SHOW_ALGORITHMIC_ADVICE = False
+EXPERIMENT_CONDITION = "social"
+SHOW_ALGORITHMIC_ADVICE = True
 game.configure_experiment(EXPERIMENT_CONDITION)
 
 
@@ -151,7 +150,9 @@ class Exp(psynet.experiment.Experiment):
         participant = Participant.query.get(bot.id)
         practice = participant.var.guided_driving_tutorial
         assert practice["completed_tutorial"]
-        assert practice["completed_steps"] == tutorial.tutorial_steps()
+        assert practice["completed_steps"] == tutorial.tutorial_steps(
+            show_algorithmic_advice=self.var.show_algorithmic_advice
+        )
         trials = game.GameTrial.query.filter_by(participant_id=bot.id).all()
         assert len(trials) == game.SESSION_TRIALS_PER_PARTICIPANT
         assert len({trial.answer["world_id"] for trial in trials}) == len(trials)

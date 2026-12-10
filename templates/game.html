@@ -2,6 +2,7 @@
 {% set is_lobby = params.canvas_config.mode == "lobby" %}
 {% set is_tutorial = params.canvas_config.mode == "tutorial" %}
 {% set is_live = params.canvas_config.experiment_condition == "live" %}
+{% set unrevealed = " tutorial-unrevealed" if is_tutorial else "" %}
 <div class="canvas-shell{% if is_tutorial %} tutorial-shell{% endif %}">
   {% if is_tutorial %}
   <section id="tutorial-panel" class="tutorial-panel" aria-live="polite">
@@ -32,77 +33,77 @@
         <span class="key-legend key-legend-reverse">Reverse</span>
       </div>
     </div>
-    <div id="tutorial-sighting-scale" class="tutorial-sighting-scale hidden" role="img" aria-label="Airplane sighting confidence from low to high">
-      <span>Low</span>
-      <span class="tutorial-sighting-square sighting-strength-1" aria-hidden="true"></span>
-      <span class="tutorial-sighting-square sighting-strength-2" aria-hidden="true"></span>
-      <span class="tutorial-sighting-square sighting-strength-3" aria-hidden="true"></span>
-      <span class="tutorial-sighting-square sighting-strength-4" aria-hidden="true"></span>
-      <span class="tutorial-sighting-square sighting-strength-5" aria-hidden="true"></span>
-      <span>High</span>
-    </div>
     <button id="tutorial-continue" class="btn btn-primary tutorial-continue hidden" type="button">Continue</button>
   </section>
   {% endif %}
   {% if not is_lobby %}
   <section id="game-status-bar" class="game-status-bar" aria-label="Bonus and map legend">
-    <div id="bonus-display" class="bonus-pill{% if is_tutorial %} hidden{% endif %}">
+    <div id="bonus-display" class="bonus-pill{{ unrevealed }}">
       <span class="bonus-label">Bonus</span>
       <span class="bonus-value">$<span id="coin-bonus">0.00</span></span>
     </div>
-    <div id="game-countdown" class="game-countdown{% if is_tutorial %} hidden{% endif %}">
+    <div id="game-countdown" class="game-countdown{{ unrevealed }}">
       <span class="countdown-label">Time left</span>
+      {% if is_tutorial %}
+      <span class="countdown-value">—</span>
+      {% else %}
       <time id="game-time-left" class="countdown-value" datetime="PT{{ params.canvas_config.trial_seconds }}S">05:00</time>
+      {% endif %}
     </div>
     <div class="game-legend">
-      <div id="airdrop-legend" class="legend-group airdrop-legend{% if is_tutorial %} hidden{% endif %}">
+      <div id="airdrop-legend" class="legend-group airdrop-legend{{ unrevealed }}">
         <span class="legend-airdrop" aria-hidden="true"></span>
         <span class="legend-title">Airdrop</span>
       </div>
-      <div id="sighting-legend" class="legend-group sighting-legend{% if is_tutorial %} hidden{% endif %}">
-        <span class="legend-title">Airplane sightings</span>
-        <span class="legend-endpoint">Low</span>
-        <span class="legend-square sighting-strength-1" aria-hidden="true"></span>
-        <span class="legend-square sighting-strength-2" aria-hidden="true"></span>
-        <span class="legend-square sighting-strength-3" aria-hidden="true"></span>
-        <span class="legend-square sighting-strength-4" aria-hidden="true"></span>
-        <span class="legend-square sighting-strength-5" aria-hidden="true"></span>
-        <span class="legend-endpoint">High</span>
-      </div>
-      <div id="landing-zone-legend" class="legend-group landing-zone-legend{% if is_tutorial %} hidden{% endif %}">
-        <span class="legend-title">Landing zones</span>
-        <span id="medium-zone-legend" class="legend-item">
-          <span class="legend-polygon legend-polygon-medium" aria-hidden="true"></span>
-          Possible
-        </span>
-        <span id="high-zone-legend" class="legend-item">
-          <span class="legend-polygon legend-polygon-high" aria-hidden="true"></span>
-          Likely
-        </span>
-      </div>
-      <div id="participant-legend" class="legend-group participant-legend{% if is_tutorial %} hidden{% endif %}">
-        <span class="legend-title">Drivers</span>
-        <span class="legend-participant-sample">
-          <span class="legend-participant-label">You</span>
-          <span class="legend-participant legend-participant-you" aria-hidden="true"></span>
-        </span>
-        {% if params.canvas_config.experiment_condition != "asocial" %}
-        <span class="legend-participant-sample">
-          <span class="legend-participant-label">Others</span>
-          <span class="legend-participant-row">
-            <span class="legend-participant legend-participant-other legend-participant-other-1" aria-hidden="true"></span>
-            <span class="legend-participant legend-participant-other legend-participant-other-2" aria-hidden="true"></span>
-            <span class="legend-participant legend-participant-other legend-participant-other-3" aria-hidden="true"></span>
+      <div id="sighting-legend" class="legend-group sighting-legend{{ unrevealed }}">
+        <div class="legend-symbols sighting-symbols">
+          {% for strength in range(1, 6) %}
+          <span class="legend-item">
+            <span class="legend-square sighting-strength-{{ strength }}" aria-hidden="true"></span>
+            {% if strength == 1 %}<span>Low</span>{% elif strength == 5 %}<span>High</span>{% endif %}
           </span>
-        </span>
-        {% endif %}
+          {% endfor %}
+        </div>
+        <span class="legend-title">Airplane sightings</span>
+      </div>
+      <div id="landing-zone-legend" class="legend-group landing-zone-legend{{ unrevealed }}">
+        <div class="legend-symbols">
+          <span id="medium-zone-legend" class="legend-item{{ unrevealed }}">
+            <span class="legend-polygon legend-polygon-medium" aria-hidden="true"></span>
+            <span>Possible</span>
+          </span>
+          <span id="high-zone-legend" class="legend-item{{ unrevealed }}">
+            <span class="legend-polygon legend-polygon-high" aria-hidden="true"></span>
+            <span>Likely</span>
+          </span>
+        </div>
+        <span class="legend-title">Landing zones</span>
+      </div>
+      <div id="participant-legend" class="legend-group participant-legend{{ unrevealed }}">
+        <div class="legend-symbols">
+          <span class="legend-item">
+            <span class="legend-participant legend-participant-you" aria-hidden="true"></span>
+            <span>You</span>
+          </span>
+          {% if params.canvas_config.experiment_condition != "asocial" %}
+          <span id="other-drivers-legend" class="legend-item{{ unrevealed }}">
+            <span class="legend-participant-row" aria-hidden="true">
+              <span class="legend-participant legend-participant-other legend-participant-other-1"></span>
+              <span class="legend-participant legend-participant-other legend-participant-other-2"></span>
+              <span class="legend-participant legend-participant-other legend-participant-other-3"></span>
+            </span>
+            <span>Others</span>
+          </span>
+          {% endif %}
+        </div>
+        <span class="legend-title">Drivers</span>
       </div>
     </div>
   </section>
   {% endif %}
   <div class="canvas-stage">
     <canvas id="game-canvas" width="{{ params.canvas_config.canvas_width }}" height="{{ params.canvas_config.canvas_height }}" tabindex="0" aria-label="{% if is_lobby %}3D waiting room{% elif is_tutorial %}3D driving tutorial{% else %}3D airdrop driving area{% endif %}"></canvas>
-    {% if not is_lobby and not is_tutorial and params.canvas_config.show_algorithmic_advice %}
+    {% if not is_lobby and params.canvas_config.show_algorithmic_advice %}
     <div id="advice-compass" class="advice-compass" hidden>
       <svg id="advice-arrow" viewBox="0 0 96 96" aria-hidden="true">
         <defs>
