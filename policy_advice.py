@@ -20,6 +20,27 @@ _ROOT = Path(__file__).resolve().parent
 _BUNDLE = _ROOT / "models" / "reachable_advice_v1"
 MODEL = json.loads((_BUNDLE / "model.json").read_text(encoding="utf-8"))
 STEP_MS = MODEL["step_minutes"] * 60_000
+ADVICE_ALPHA = {"collective": 0.0, "individualistic": 1.0}
+ADVICE_MODES = ("none", *ADVICE_ALPHA)
+_MISSING = object()
+
+
+def validate_mode(mode):
+    if mode not in ADVICE_MODES:
+        raise ValueError(
+            f"Unknown advice mode {mode!r}; expected {', '.join(ADVICE_MODES)}"
+        )
+    return mode
+
+
+def configured_mode(settings):
+    """Accept new settings and old saved rounds or PsyNet experiment configs."""
+    mode = settings.get("advice_mode", _MISSING)
+    if mode is _MISSING:
+        mode = (
+            "collective" if settings.get("show_algorithmic_advice", False) else "none"
+        )
+    return validate_mode(mode)
 
 
 def _centroid(rings):
@@ -81,7 +102,7 @@ def _forecast(session_label, raw_start_ms, raw_end_ms, raw_ms):
     return frames[i], (raw_ms - int(issues[i])) / 60_000
 
 
-def _targets(positions, goals, raw_ms, frame, age):
+def _targets(positions, goals, raw_ms, frame, age, *, alpha):
     latest = {}
     for i, (seen, end, key, center, event) in enumerate(goals):
         if seen <= raw_ms < end:
@@ -100,6 +121,7 @@ def _targets(positions, goals, raw_ms, frame, age):
         staging=MODEL["staging_minutes"],
         sigma=MODEL["coverage_km"],
         severe_weight=MODEL["severe_weight"],
+        alpha=alpha,
     )
 
 
@@ -124,7 +146,14 @@ def update_advice(advice, poses, session_label, now):
     raw_ms = start + bucket * STEP_MS
     frame, age = _forecast(session_label, start, end, raw_ms)
     targets = (
-        _targets(positions, warning_goals(session_label), raw_ms, frame, age)
+        _targets(
+            positions,
+            warning_goals(session_label),
+            raw_ms,
+            frame,
+            age,
+            alpha=advice.get("alpha", ADVICE_ALPHA["collective"]),
+        )
         if raw_ms < end
         else (None,) * len(positions)
     )

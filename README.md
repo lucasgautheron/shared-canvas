@@ -46,17 +46,26 @@ not configure the experiment.
 
 ## Algorithmic advice
 
-`SHOW_ALGORITHMIC_ADVICE` in `experiment.py` controls the steering arrow in
-scored rounds and adds a final tutorial step for following it to a practice
-waypoint. The practice arrow does not use the advice model. Advice is enabled
-on this branch and does not change driving controls or payouts. The arrow shifts from green
-to yellow, orange, and red as your heading turns away from the target.
+Set `ADVICE_MODE` in `experiment.py` for a new experiment:
+
+- `"none"`: no steering arrow or advice practice.
+- `"collective"` (default): give less credit when multiple live cars cover the same opportunity.
+- `"individualistic"`: score each live car’s coverage without penalizing overlap.
+
+Both enabled modes add the same tutorial step with a fixed practice
+waypoint. The arrow shifts from green to yellow, orange, and red as your
+heading turns away from the target.
 The runner updates private targets every five minutes of weather time from
 currently issued warnings, the latest causal forecast, and live participant
-positions. Prerecorded cars are not inputs. `reachable_interval_v1` blends
-current warning coverage with coverage along proposed paths over the
-forecast timeline (`rho = 0.25`, collective `lambda_fit = 0`). It was fitted
-in five-car replays and here advises the one or two live seats.
+positions. Both enabled modes use `reachable_interval_v1` and the same
+frozen forecast weight (`rho = 0.25`, inherited from the collective fit
+at `lambda_fit = 0`). Only the coverage objective changes: `alpha = 0`
+is collective and `alpha = 1` is individualistic. With one live seat the
+modes give the same advice because there is no overlap with another live
+car. Prerecorded cars are not inputs. Controls and payouts are unchanged.
+
+Scored-round answers and outcomes record `advice_mode`. Enabled outcomes
+also record the model version, `rho`, and `alpha`.
 
 `models/reachable_advice_v1/` contains the private forecast tables for the
 bundled round windows and a manifest with the frozen model parameters.

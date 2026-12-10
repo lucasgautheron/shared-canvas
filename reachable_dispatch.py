@@ -50,13 +50,22 @@ def _relative(positions, goals):
     return np.stack((distance * np.sin(bearing), distance * np.cos(bearing)), axis=-1)
 
 
-def _joint_choices(prob, weights, cost, strength):
+def _joint_choices(prob, weights, cost, strength, *, alpha=0.0):
     """Two deterministic coordinate sweeps, starting from the first candidate."""
+    if alpha == 1:
+        # With additive coverage there is no interaction between candidate choices.
+        score = strength * (prob @ weights) - cost
+        best = score.argmax(axis=1)
+        return np.where(
+            score[np.arange(len(prob)), best] > score[:, 0] + 1e-12, best, 0
+        )
     team = np.zeros(len(prob), dtype=int)
     missed = 1 - prob[:, 0]
     for order in (range(len(prob)), range(len(prob) - 1, -1, -1)):
         for i in order:
             others = missed.prod(axis=0) / missed[i]
+            if alpha:
+                others = alpha + (1 - alpha) * others
             objective = strength * (prob[i] @ (weights * others)) - cost[i]
             best = int(objective.argmax())
             if objective[best] > objective[team[i]] + 1e-12:
@@ -129,6 +138,7 @@ def dispatch(
     sigma,
     severe_weight,
     mode="reachable_interval",
+    alpha=0.0,
 ):
     """Return one destination or stay per live seat, using only observed inputs."""
     k = len(positions)
@@ -191,6 +201,8 @@ def dispatch(
         probability = np.concatenate((probability, kernel(delta)), axis=-1)
         weights = np.r_[weights[:-n], weights[-n] * time_mass[time_index, point_index]]
 
-    choice = _joint_choices(probability, weights, np.zeros(indices.shape), 1.0)
+    choice = _joint_choices(
+        probability, weights, np.zeros(indices.shape), 1.0, alpha=alpha
+    )
     selected = indices[np.arange(k), choice]
     return tuple(None if j < 0 else tuple(points[j]) for j in selected)

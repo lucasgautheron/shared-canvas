@@ -23,10 +23,11 @@ from psynet.trial.static import StaticTrialMaker
 from pydantic import ValidationError
 from sqlalchemy.orm.exc import NoResultFound
 
-from . import game, lobby, tutorial
+from . import game, lobby, policy_advice, tutorial
 
 EXPERIMENT_CONDITION = "social"
-SHOW_ALGORITHMIC_ADVICE = True
+ADVICE_MODE = "collective"  # "none", "collective", or "individualistic"
+policy_advice.validate_mode(ADVICE_MODE)
 game.configure_experiment(EXPERIMENT_CONDITION)
 
 
@@ -73,7 +74,7 @@ class Exp(psynet.experiment.Experiment):
     label = "Airdrop navigation"
     variables_initial_values: ClassVar[dict] = {
         "experiment_condition": EXPERIMENT_CONDITION,
-        "show_algorithmic_advice": SHOW_ALGORITHMIC_ADVICE,
+        "advice_mode": ADVICE_MODE,
         "group_size": game.GROUP_SIZE,
         "canvas_size": game.CANVAS_SIZE,
         "trial_seconds": game.TRIAL_SECONDS,
@@ -151,7 +152,7 @@ class Exp(psynet.experiment.Experiment):
         practice = participant.var.guided_driving_tutorial
         assert practice["completed_tutorial"]
         assert practice["completed_steps"] == tutorial.tutorial_steps(
-            show_algorithmic_advice=self.var.show_algorithmic_advice
+            show_algorithmic_advice=policy_advice.configured_mode(self.var) != "none"
         )
         trials = game.GameTrial.query.filter_by(participant_id=bot.id).all()
         assert len(trials) == game.SESSION_TRIALS_PER_PARTICIPANT

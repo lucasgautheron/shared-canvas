@@ -242,6 +242,7 @@ class CanvasGame(LiveGame):
 
     def initial_state(self, players, settings):
         world = settings["world"]
+        advice_mode = policy_advice.configured_mode(settings)
         state = {
             "players": _initial_poses(
                 players, world, settings.get("participant_ids", players)
@@ -251,12 +252,14 @@ class CanvasGame(LiveGame):
             "world_id": world["world_id"],
             "session_label": world["session_label"],
             "experiment_condition": settings["condition"],
+            "advice_mode": advice_mode,
         }
-        if settings.get("show_algorithmic_advice"):
+        if advice_mode != "none":
             state["advice"] = {
                 "model": policy_advice.MODEL["version"],
                 "lambda_fit": policy_advice.MODEL["lambda_fit"],
                 "rho": policy_advice.MODEL["rho"],
+                "alpha": policy_advice.ADVICE_ALPHA[advice_mode],
                 "projection": world["projection"],
                 "raw_start_ms": world["raw_time_min_ms"],
                 "raw_end_ms": world["raw_time_max_ms"],
@@ -310,6 +313,9 @@ class CanvasGame(LiveGame):
             "world_id": state["world_id"],
             "session_label": state["session_label"],
             "experiment_condition": state["experiment_condition"],
+            "advice_mode": state.get(
+                "advice_mode", "collective" if "advice" in state else "none"
+            ),
             "participant_ids": state["psynet"]["participant_ids"],
             "collections": [list(entries.values()) for entries in state["collections"]],
             "final_positions": [
@@ -327,6 +333,7 @@ class CanvasGame(LiveGame):
             }
             if "rho" in advice:
                 outcome["algorithmic_advice"]["rho"] = advice["rho"]
+            outcome["algorithmic_advice"]["alpha"] = advice.get("alpha", 0.0)
         return outcome
 
     def answer(self, outcome, reason, player):
@@ -338,6 +345,9 @@ class CanvasGame(LiveGame):
             "world_id": outcome["world_id"],
             "session_label": outcome["session_label"],
             "experiment_condition": outcome["experiment_condition"],
+            "advice_mode": outcome.get(
+                "advice_mode", "collective" if "algorithmic_advice" in outcome else "none"
+            ),
             "collected_coin_ids": [entry["coin_id"] for entry in entries],
             "collected_public_coin_ids": [entry["public_coin_id"] for entry in entries],
             "collection_count": len(entries),
@@ -461,9 +471,10 @@ class GameTrial(StaticTrial):
             (member.id for member in group.active_participants),
             key=group.seats.__getitem__,
         )
+        advice_mode = policy_advice.configured_mode(experiment.var)
         config = {
             "experiment_condition": EXPERIMENT_CONDITION,
-            "show_algorithmic_advice": experiment.var.show_algorithmic_advice,
+            "show_algorithmic_advice": advice_mode != "none",
             "world_id": world["world_id"],
             "world_url": self.assets["world"].url,
             "canvas_size": world["canvas_size"],
@@ -504,7 +515,7 @@ class GameTrial(StaticTrial):
                     "world": world,
                     "condition": EXPERIMENT_CONDITION,
                     "participant_ids": participant_ids,
-                    "show_algorithmic_advice": config["show_algorithmic_advice"],
+                    "advice_mode": advice_mode,
                 },
                 page=LiveGamePage(
                     "game",

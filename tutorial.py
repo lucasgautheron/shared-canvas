@@ -5,7 +5,7 @@ from __future__ import annotations
 from psynet.modular_page import Control, ModularPage
 from psynet.participant import Participant
 
-from . import game
+from . import game, policy_advice
 
 
 def tutorial_steps(
@@ -172,7 +172,8 @@ def tutorial_page(experiment, participant: Participant):
         game.TUTORIAL_PAGE_LABEL,
         "",
         TutorialControl(
-            participant, show_algorithmic_advice=experiment.var.show_algorithmic_advice
+            participant,
+            show_algorithmic_advice=policy_advice.configured_mode(experiment.var) != "none",
         ),
         save_answer="guided_driving_tutorial",
         time_estimate=150,
