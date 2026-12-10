@@ -3,7 +3,7 @@
 A 3D airdrop navigation experiment. Scored rounds use PsyNet Live Games on
 Dallinger's real-time engine. Three.js still handles driving, lake collisions
 and rendering; the runner controls round time and accepts or rejects awards.
-The paired condition keeps a driveable lobby with ephemeral peer presence.
+Multi-human sessions keep a driveable lobby with ephemeral peer presence.
 
 ## Repository layout
 
@@ -35,14 +35,23 @@ psynet test local
 
 Set `EXPERIMENT_CONDITION` in `experiment.py` before starting the server or
 running `psynet test local`: `social` (default, replay cars), `asocial`
-(no other cars), or `live` (paired participants).
+(no other cars), or `live` (live participants without replay cars).
+
+`HUMAN_COUNT` sets the total number of human drivers per scored round,
+including the participant. `None` uses the condition's default: one in
+`asocial` or `social`, two in `live`. `asocial` requires exactly one human
+and no bots. `social` supports 1–6 humans alongside replay cars; `live`
+supports 2–6 humans without replays. `BOT_COUNT` is separate in both modes.
+Rounds wait for the full human group.
 
 For a browser check, run `psynet debug local --legacy --isolated --no-browsers`.
 With Playwright installed, run `npx playwright test tests/participant-flow.spec.js`
 using the printed single-recruitment URL as `PSYNET_AD_URL`. To include scored
 rounds, set `SHARED_CANVAS_E2E=1` and set `SHARED_CANVAS_CONDITION` to the
 matching condition for Playwright. This variable selects tests only; it does
-not configure the experiment.
+not configure the experiment. Also set `SHARED_CANVAS_E2E_HUMAN_COUNT` if
+the server uses a non-default human count, and use that many browser
+contexts or separate browser profiles to play.
 
 ## Algorithmic advice
 
@@ -77,6 +86,29 @@ term. To refresh after changing the weather archives, run
 from the tornado analysis repository using its model environment and this
 experiment's `.venv` for archive parsing. The export also refreshes the
 shared `reachable_dispatch.py` inference source.
+
+## Driving bots
+
+Set `BOT_COUNT` (0–8, default 0) and `BOT_ALGORITHM` in `experiment.py`.
+`BOT_COUNT` must be zero in `asocial` mode. These settings are independent
+of `ADVICE_MODE`. `"individualistic"` lets
+each bot optimize its own coverage; `"collective"` accounts for overlap
+among bots. The two algorithms are equivalent for one bot.
+
+With bots enabled, the tutorial demonstrates a white car with a roof camera
+after introducing other drivers. In scored rounds these cars drive alongside
+replay cars or human partners. Their white map markers are grouped under `Others`
+legend. They use the server's causal forecast and the
+same speed and airdrop rules as human drivers. A bot's collection does
+not remove an airdrop for anyone else or change a participant's payout.
+The round outcome stores their scores, collections, and final poses in
+`driving_bots`; the human seat arrays are unchanged.
+
+For browser tests against a local preview with driving bots enabled, set
+`SHARED_CANVAS_E2E_BOT_COUNT` to the server's `BOT_COUNT` and
+`SHARED_CANVAS_CONDITION` to its experiment condition. To run only the
+bot-specific tutorial and scored-round test, use
+`--grep 'roof-camera cars'` with the Playwright command above.
 
 ## Scored-round exports
 

@@ -84,10 +84,10 @@
     return interpolateCssColor(SIGHTING_COLOR_STOPS, vil);
   }
 
-  function makeCar(color, scale) {
+  function makeCar(color, scale, roofCamera) {
     var group = new THREE.Group();
     var bodyMaterial = new THREE.MeshStandardMaterial({
-      color: color,
+      color: roofCamera ? 0xffffff : color,
       roughness: 0.34,
       metalness: 0.32,
     });
@@ -113,11 +113,6 @@
     var tailLightMaterial = new THREE.MeshStandardMaterial({
       color: 0xc81e1e,
       emissive: 0x7f1010,
-      emissiveIntensity: 0.55,
-    });
-    var beaconMaterial = new THREE.MeshStandardMaterial({
-      color: 0xffb000,
-      emissive: 0xff7a00,
       emissiveIntensity: 0.55,
     });
 
@@ -183,9 +178,24 @@
     addBox(0.4, 0.7, CAR_WIDTH * 0.82, -CAR_LENGTH * 0.51, 2.9, 0, metalMaterial);
     addBox(0.3, 1.15, 2.5, -CAR_LENGTH * 0.52, 4.1, 0, metalMaterial);
 
-    // A roof-mounted amber light bar gives the storm-chaser car a clear silhouette.
-    addBox(1.8, 0.28, 5.8, -0.5, 11.15, 0, tireMaterial);
-    addBox(1.55, 0.58, 5.35, -0.5, 11.55, 0, beaconMaterial);
+    if (roofCamera) {
+      addBox(4.5, 0.65, 5.6, -0.5, 11.3, 0, tireMaterial);
+      var camera = new THREE.Mesh(
+        new THREE.CylinderGeometry(1.2 * scale, 1.65 * scale, 2.4 * scale, 16),
+        glassMaterial
+      );
+      camera.position.set(-0.5 * scale, 12.8 * scale, 0);
+      group.add(camera);
+    } else {
+      // The storm-chaser model keeps its amber light bar.
+      var beaconMaterial = new THREE.MeshStandardMaterial({
+        color: 0xffb000,
+        emissive: 0xff7a00,
+        emissiveIntensity: 0.55,
+      });
+      addBox(1.8, 0.28, 5.8, -0.5, 11.15, 0, tireMaterial);
+      addBox(1.55, 0.58, 5.35, -0.5, 11.55, 0, beaconMaterial);
+    }
     return group;
   }
 
@@ -201,7 +211,7 @@
       var isPreview = cfg.mode === "preview";
       var experimentCondition = String(cfg.experiment_condition || "live");
       var usesReplayCars = !isLobby && !isTutorial && experimentCondition === "social";
-      var usesLivePeers = !isLobby && !isTutorial && experimentCondition === "live";
+      var hasLivePeers = (cfg.human_count ?? (experimentCondition === "live" ? 2 : 1)) > 1;
       var participantId = String(cfg.participant_id ?? "");
       var canvas = document.getElementById("game-canvas");
       canvas.dataset.worldId = cfg.world_id || "";
@@ -243,6 +253,8 @@
       var rewardEvents = cfg.reward_events || [];
       var timing = cfg.timing || {};
       var tutorialCfg = cfg.tutorial || {};
+      var tutorialDemoCar = tutorialCfg.demo_car || {};
+      var tutorialDemoCarId = String(tutorialDemoCar.participant_id || "tutorial:other-car");
       var tutorialCueBlinkPeriodMs = Number(
         tutorialCfg.cue_blink_period_ms || TUTORIAL_CUE_BLINK_PERIOD_MS
       );
@@ -691,7 +703,7 @@
         }
         if (isLobby) {
           waitingOverlay.classList.remove("hidden");
-          waitingOverlay.textContent = experimentCondition === "live"
+          waitingOverlay.textContent = hasLivePeers
             ? "Waiting for other players"
             : "Preparing your session...";
           return;
@@ -699,7 +711,7 @@
         waitingOverlay.classList.toggle("hidden", gameStarted);
         if (!gameStarted) {
           var readyCount = Array.isArray(readyIds) ? readyIds.length : 0;
-          if (usesLivePeers) {
+          if (hasLivePeers) {
             waitingOverlay.textContent = readyCount > 0
               ? "Waiting for other participants... (" + readyCount + " ready)"
               : "Waiting for other participants...";
@@ -905,7 +917,7 @@
         }
         collectedCoinIds = ids;
         sawView = true;
-        if (usesLivePeers) applyPeerPoses(view.players);
+        applyPeerPoses(view.players);
         if (!gameStarted && playing) {
           gameStarted = true;
           canvas.dataset.gameStarted = "true";
@@ -1069,18 +1081,21 @@
 
       function updateTutorialDemoCar(now) {
         if (!isTutorial) return;
-        var demo = tutorialCfg.demo_car || {};
-        var id = String(demo.participant_id || "tutorial:other-car");
-        if (currentTutorialStep() !== "other_car") {
+        var step = currentTutorialStep();
+        var id = tutorialDemoCarId;
+        if (tutorialDemoLoop && tutorialDemoLoop.step !== step) {
           tutorialDemoLoop = null;
-          canvas.dataset.tutorialDemoCarVisible = "false";
           delete replayPlayers[id];
           if (carMeshes[id]) {
             scene.remove(carMeshes[id]);
             delete carMeshes[id];
           }
+        }
+        if (step !== "other_car" && step !== "autonomous_car") {
+          canvas.dataset.tutorialDemoCarVisible = "false";
           return;
         }
+        var demo = tutorialDemoCar;
         var ahead = Number(demo.loop_ahead || 6);
         var radius = Number(demo.loop_radius || 2.5);
         var periodMs = Math.max(1000, Number(demo.loop_seconds || 8) * 1000);
@@ -1090,6 +1105,7 @@
           var forwardX0 = Math.cos(own.heading);
           var forwardY0 = Math.sin(own.heading);
           tutorialDemoLoop = {
+            step: step,
             x: own.x + forwardX0 * ahead,
             y: own.y + forwardY0 * ahead,
             forwardX: forwardX0,
@@ -1110,6 +1126,7 @@
           participant_id: id,
           label: demo.label || "Another driver",
           color: demo.color || "#d62728",
+          vehicle_model: step === "autonomous_car" ? "roof_camera" : undefined,
           x: tutorialDemoLoop.x + offsetX * radius,
           y: tutorialDemoLoop.y + offsetY * radius,
           vx: tangentX * radius * angularSpeed,
@@ -1146,11 +1163,7 @@
         if (step === "landing_zone_high") {
           return tutorialCfg.high_zone_hint || null;
         }
-        if (step === "other_car") {
-          var demoId = String((tutorialCfg.demo_car || {}).participant_id || "tutorial:other-car");
-          return replayPlayers[demoId] || null;
-        }
-        return null;
+        return replayPlayers[tutorialDemoCarId] || null;
       }
 
       function tutorialArrowBob(now, amplitude) {
@@ -1167,7 +1180,7 @@
           return;
         }
         var targetHeight =
-          currentTutorialStep() === "other_car" ? CAR_ARROW_TARGET_HEIGHT : 4;
+          target.participant_id === tutorialDemoCarId ? CAR_ARROW_TARGET_HEIGHT : 4;
         var verticalShift = tutorialArrowBob(
           now == null ? performance.now() : now,
           TUTORIAL_ARROW_BOB_WORLD_AMPLITUDE
@@ -1514,11 +1527,20 @@
         return group;
       }
 
+      function carTutorialCue(player, isOwn) {
+        if (isOwn) return "movement";
+        return player.vehicle_model === "roof_camera" ? "autonomous_car" : "other_car";
+      }
+
       function ensureCarMesh(id, player, isOwn) {
         if (carMeshes[id]) return carMeshes[id];
-        var mesh = makeCar(hexToInt(player.color, isOwn ? 0x1f77b4 : 0xd62728), isOwn ? 1 : 0.9);
+        var mesh = makeCar(
+          hexToInt(player.color, isOwn ? 0x1f77b4 : 0xd62728),
+          isOwn ? 1 : 0.9,
+          player.vehicle_model === "roof_camera"
+        );
         if (isTutorial) {
-          mesh.userData.tutorialCue = isOwn ? "movement" : "other_car";
+          mesh.userData.tutorialCue = carTutorialCue(player, isOwn);
         }
         scene.add(mesh);
         carMeshes[id] = mesh;
@@ -1980,23 +2002,20 @@
             : Number(cfg.player_radius) * 0.75;
           if (!isOnMap(screen, markerRadius + 6)) return;
           overviewCtx.save();
-          var keepColor =
-            !observing ||
-            focusStep === "overview_map" ||
-            (focusStep === "movement" && isOwn) ||
-            (focusStep === "other_car" && !isOwn);
+          var cue = carTutorialCue(player, isOwn);
+          var roofCamera = player.vehicle_model === "roof_camera";
+          var keepColor = !observing || focusStep === "overview_map" || focusStep === cue;
           overviewCtx.filter = keepColor
             ? "none"
             : "grayscale(1) brightness(0.68)";
-          var cue = isOwn ? "movement" : "other_car";
           overviewCtx.globalAlpha =
-            0.5 * tutorialCueAlpha(cue, now, 0.18);
+            (roofCamera ? 1 : 0.5) * tutorialCueAlpha(cue, now, 0.18);
           overviewCtx.beginPath();
           overviewCtx.arc(screen.x, screen.y, markerRadius, 0, Math.PI * 2);
-          overviewCtx.fillStyle = player.color || (isOwn ? "#1f77b4" : "#d62728");
+          overviewCtx.fillStyle = roofCamera ? "#ffffff" : player.color || (isOwn ? "#1f77b4" : "#d62728");
           overviewCtx.fill();
           overviewCtx.lineWidth = isOwn ? 4 : 2;
-          overviewCtx.strokeStyle = isOwn ? "#111827" : "#ffffff";
+          overviewCtx.strokeStyle = isOwn || roofCamera ? "#111827" : "#ffffff";
           overviewCtx.stroke();
           overviewCtx.restore();
         });
@@ -2108,9 +2127,8 @@
           ) {
             arrowCount += 1;
           }
-        } else if (step === "other_car") {
-          var demoId = String((tutorialCfg.demo_car || {}).participant_id || "tutorial:other-car");
-          var demoPlayer = replayPlayers[demoId];
+        } else {
+          var demoPlayer = replayPlayers[tutorialDemoCarId];
           if (demoPlayer) {
             if (
               drawMapArrow(

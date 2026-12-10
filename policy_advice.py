@@ -125,6 +125,23 @@ def _targets(positions, goals, raw_ms, frame, age, *, alpha):
     )
 
 
+def initial_advice(world, mode, count):
+    """Build independent dispatcher state for a set of drivers."""
+    return {
+        "model": MODEL["version"],
+        "lambda_fit": MODEL["lambda_fit"],
+        "rho": MODEL["rho"],
+        "alpha": ADVICE_ALPHA[mode],
+        "projection": world["projection"],
+        "raw_start_ms": world["raw_time_min_ms"],
+        "raw_end_ms": world["raw_time_max_ms"],
+        "duration": world["trial_seconds"],
+        "canvas_size": world["canvas_size"],
+        "bucket": -1,
+        "targets": [None] * count,
+    }
+
+
 def update_advice(advice, poses, session_label, now):
     """Advance the private advice state on the archive clock, not wall time."""
     span = advice["raw_end_ms"] - advice["raw_start_ms"]

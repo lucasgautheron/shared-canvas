@@ -1,7 +1,7 @@
 {% macro game_control(params) %}
 {% set is_lobby = params.canvas_config.mode == "lobby" %}
 {% set is_tutorial = params.canvas_config.mode == "tutorial" %}
-{% set is_live = params.canvas_config.experiment_condition == "live" %}
+{% set has_live_peers = params.canvas_config.human_count|default(1) > 1 %}
 {% set unrevealed = " tutorial-unrevealed" if is_tutorial else "" %}
 <div class="canvas-shell{% if is_tutorial %} tutorial-shell{% endif %}">
   {% if is_tutorial %}
@@ -138,7 +138,7 @@
     </div>
     <div id="overview-label" class="overview-label{% if is_tutorial %} tutorial-hidden{% endif %}">Map</div>
     {% endif %}
-    <div id="waiting-overlay" class="waiting-overlay{% if is_lobby %} lobby-overlay{% elif is_tutorial %} hidden{% endif %}">{% if is_live %}Waiting for other participants...{% else %}Starting your airdrop session...{% endif %}</div>
+    <div id="waiting-overlay" class="waiting-overlay{% if is_lobby %} lobby-overlay{% elif is_tutorial %} hidden{% endif %}">{% if has_live_peers %}Waiting for other participants...{% else %}Starting your airdrop session...{% endif %}</div>
   </div>
   {% if is_lobby %}
   <p class="canvas-help">Drive with the arrow keys or WASD while you wait.</p>

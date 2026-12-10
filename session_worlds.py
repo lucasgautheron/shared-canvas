@@ -989,7 +989,10 @@ BROWSER_WORLD_KEYS = (
 
 
 def node_definition_from_world(world: dict) -> dict:
-    return {key: world[key] for key in NODE_DEFINITION_KEYS}
+    return {
+        **{key: world[key] for key in NODE_DEFINITION_KEYS},
+        "lake_obstacles": world.get("lake_obstacles", []),
+    }
 
 
 def browser_world_payload(world: dict) -> dict:

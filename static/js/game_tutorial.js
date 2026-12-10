@@ -33,6 +33,10 @@
       title: "Watch for other cars",
       instruction: "Other cars may move through the same space.",
     },
+    autonomous_car: {
+      title: "Watch for autonomous cars",
+      instruction: "White cars with a roof camera drive on their own. They can collect airdrops.",
+    },
     advice: {
       title: "Follow the suggested direction",
       instruction: "During the game, this arrow will suggest a direction to drive. For practice, follow it to the marked spot on the map.",
@@ -50,7 +54,7 @@
     var overviewPlayDurationMs = Number(
       config.overview_play_duration_ms || 4000
     );
-    var finalCarDurationMs = Number(config.final_car_duration_ms || 15000);
+    var carDemoDurationMs = Number(config.car_demo_duration_ms || 15000);
     var panel = document.getElementById("tutorial-panel");
     var progress = document.getElementById("tutorial-progress");
     var title = document.getElementById("tutorial-title");
@@ -127,6 +131,7 @@
       var step = currentStep();
       var stepElapsed = elapsed(now);
       var observing = isObserving(now);
+      var isCarDemo = step === "other_car" || step === "autonomous_car";
       if (panel) panel.classList.toggle("observing", observing);
       options.canvas.dataset.tutorialFrozen = String(observing);
       if (!observing && stepIndex === steps.length - 1 &&
@@ -135,13 +140,13 @@
         instruction?.append(" Time left shows the countdown in scored rounds.");
       }
       if (timer) {
-        if (step === "other_car") {
-          var finalRemaining = Math.max(
+        if (isCarDemo) {
+          var demoRemaining = Math.max(
             0,
-            Math.ceil((finalCarDurationMs - stepElapsed) / 1000)
+            Math.ceil((carDemoDurationMs - stepElapsed) / 1000)
           );
           var label = steps[stepIndex + 1] ? "Next step in " : "Tutorial ends in ";
-          timer.textContent = label + String(finalRemaining) + " s";
+          timer.textContent = label + String(demoRemaining) + " s";
           timer.classList.remove("hidden");
         } else if (observing) {
           var introRemaining = Math.max(
@@ -160,7 +165,7 @@
       if (options.onFocusChange) {
         options.onFocusChange(step, observing);
       }
-      if (step === "other_car" && stepElapsed >= finalCarDurationMs) {
+      if (isCarDemo && stepElapsed >= carDemoDurationMs) {
         return "advance";
       }
       if (

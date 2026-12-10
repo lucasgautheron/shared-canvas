@@ -1,7 +1,7 @@
 """Airdrop trials and their server-owned Live Games state.
 
-The browser computes driving physics. The runner owns round time, accepted
-collections and payouts, and stores the most recent reported pose for resume.
+The browser computes human driving physics. The runner drives bots, owns
+round time and scoring, and stores poses for resume.
 """
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ from psynet.timeline import Event, join
 from psynet.trial.static import StaticNode, StaticTrial
 from pydantic import Field
 
-from . import policy_advice
+from . import driving_bots, policy_advice
 from .session_worlds import (
     PLAYER_RADIUS,
     PLAYER_SPEED_LIMIT_MPH,
@@ -69,13 +69,28 @@ _TEMPLATES = Environment(
 )
 
 
-def configure_experiment(condition: str) -> None:
-    """Select the study condition before constructing the timeline."""
+def human_group_size(condition: str, human_count: int | None = None) -> int:
+    """Resolve the total number of humans in a round, including the participant."""
     if condition not in EXPERIMENT_CONDITIONS:
         raise ValueError(f"Unknown experiment condition: {condition!r}")
+    if human_count is None:
+        return LIVE_GROUP_SIZE if condition == "live" else 1
+    if type(human_count) is not int or not 1 <= human_count <= len(PLAYER_COLORS):
+        raise ValueError(f"HUMAN_COUNT must be an integer from 1 to {len(PLAYER_COLORS)}")
+    if condition == "asocial" and human_count != 1:
+        raise ValueError("HUMAN_COUNT must be 1 in asocial mode")
+    if condition == "live" and human_count < 2:
+        raise ValueError("HUMAN_COUNT must be at least 2 in live mode")
+    return human_count
+
+
+def configure_experiment(condition: str, human_count: int | None = None) -> None:
+    """Set the fixed group size on both the timeline and the game runner."""
+    group_size = human_group_size(condition, human_count)
     global EXPERIMENT_CONDITION, GROUP_SIZE
     EXPERIMENT_CONDITION = condition
-    GROUP_SIZE = LIVE_GROUP_SIZE if condition == "live" else 1
+    GROUP_SIZE = group_size
+    GroupCanvasGame.min_players = GroupCanvasGame.max_players = max(2, group_size)
 
 
 def get_world_nodes():
@@ -160,6 +175,23 @@ def _distance_to_target(target, x, y):
     return distance
 
 
+def _award_collection(collections, target, x, y, game_time_ms, now_ms):
+    coin_id = target["id"]
+    entry = {
+        "coin_id": coin_id,
+        "public_coin_id": f"coin-{len(collections) + 1}",
+        "x": round(x, 3),
+        "y": round(y, 3),
+        "bonus": COIN_BONUS,
+        "game_time_ms": game_time_ms,
+        "server_game_time_ms": now_ms,
+        "target_start_ms": target["start_ms"],
+        "target_end_ms": target["end_ms"],
+    }
+    collections[coin_id] = entry
+    return entry
+
+
 class Position(LiveMessage):
     """Report one browser-computed pose, including orientation for reloads."""
 
@@ -213,18 +245,9 @@ class Collect(LiveMessage):
         collections = state["collections"][player]
         if self.coin_id in collections:
             raise Reject("already_awarded")
-        entry = {
-            "coin_id": self.coin_id,
-            "public_coin_id": f"coin-{len(collections) + 1}",
-            "x": round(self.x, 3),
-            "y": round(self.y, 3),
-            "bonus": COIN_BONUS,
-            "game_time_ms": self.game_time_ms,
-            "server_game_time_ms": now_ms,
-            "target_start_ms": target["start_ms"],
-            "target_end_ms": target["end_ms"],
-        }
-        collections[self.coin_id] = entry
+        entry = _award_collection(
+            collections, target, self.x, self.y, self.game_time_ms, now_ms
+        )
         game.record("airdrop_collected", {"player": player, **entry})
 
 
@@ -243,6 +266,11 @@ class CanvasGame(LiveGame):
     def initial_state(self, players, settings):
         world = settings["world"]
         advice_mode = policy_advice.configured_mode(settings)
+        bot_count, bot_algorithm = driving_bots.validate_settings(
+            settings.get("bot_count", 0),
+            settings.get("bot_algorithm", driving_bots.DEFAULT_ALGORITHM),
+            condition=settings["condition"],
+        )
         state = {
             "players": _initial_poses(
                 players, world, settings.get("participant_ids", players)
@@ -255,31 +283,48 @@ class CanvasGame(LiveGame):
             "advice_mode": advice_mode,
         }
         if advice_mode != "none":
-            state["advice"] = {
-                "model": policy_advice.MODEL["version"],
-                "lambda_fit": policy_advice.MODEL["lambda_fit"],
-                "rho": policy_advice.MODEL["rho"],
-                "alpha": policy_advice.ADVICE_ALPHA[advice_mode],
-                "projection": world["projection"],
-                "raw_start_ms": world["raw_time_min_ms"],
-                "raw_end_ms": world["raw_time_max_ms"],
-                "duration": world["trial_seconds"],
-                "canvas_size": world["canvas_size"],
-                "bucket": -1,
-                "targets": [None for _ in players],
-            }
+            state["advice"] = policy_advice.initial_advice(
+                world, advice_mode, len(players)
+            )
+        if bot_count:
+            state["driving_bots"] = driving_bots.initial_state(
+                bot_count, bot_algorithm, world, state["players"], PLAYER_COLORS
+            )
         return state
 
     def tick(self, state, now):
         if (advice := state.get("advice")) is not None:
             policy_advice.update_advice(advice, state["players"], state["session_label"], now)
+        if (bots := state.get("driving_bots")) is not None:
+            if not bots["last_tick"] <= now < bots["dispatch"]["duration"]:
+                return
+            driving_bots.move(bots, state["session_label"], now)
+            now_ms = now * 1000
+            active = [
+                target
+                for target in state["targets"].values()
+                if target["start_ms"] <= now_ms <= target["end_ms"]
+            ]
+            for pose, ledger in zip(bots["poses"], bots["collections"], strict=True):
+                for target in active:
+                    if target["id"] not in ledger and _distance_to_target(
+                        target, pose["x"], pose["y"]
+                    ) <= target.get("radius", COIN_RADIUS):
+                        entry = _award_collection(
+                            ledger, target, pose["x"], pose["y"], now_ms, now_ms
+                        )
+                        self.record(
+                            "driver_airdrop_collected",
+                            {
+                                "driver_id": pose["participant_id"],
+                                **entry,
+                            },
+                        )
 
     def view(self, state, player):
-        visible = (
-            state["players"]
-            if state["experiment_condition"] == "live"
-            else [state["players"][player]]
-        )
+        visible = state["players"]
+        if (bots := state.get("driving_bots")) is not None:
+            visible = [*visible, *bots["poses"]]
         collections = state["collections"][player]
         view = {
             "players": {
@@ -304,6 +349,9 @@ class CanvasGame(LiveGame):
             "bonus": round(COIN_BONUS * len(collections), 2),
             "world_id": state["world_id"],
         }
+        if bots is not None:
+            for pose in bots["poses"]:
+                view["players"][pose["participant_id"]]["vehicle_model"] = "roof_camera"
         if (advice := state.get("advice")) is not None:
             view["advice_target"] = advice["targets"][player]
         return view
@@ -334,6 +382,23 @@ class CanvasGame(LiveGame):
             if "rho" in advice:
                 outcome["algorithmic_advice"]["rho"] = advice["rho"]
             outcome["algorithmic_advice"]["alpha"] = advice.get("alpha", 0.0)
+        if (bots := state.get("driving_bots")) is not None:
+            outcome["driving_bots"] = {
+                "count": len(bots["poses"]),
+                "algorithm": bots["algorithm"],
+                "drivers": {
+                    pose["participant_id"]: {
+                        "score": len(ledger),
+                        "collections": list(ledger.values()),
+                        "final_position": {
+                            key: pose[key] for key in ("x", "y", "vx", "vy")
+                        },
+                    }
+                    for pose, ledger in zip(
+                        bots["poses"], bots["collections"], strict=True
+                    )
+                },
+            }
         return outcome
 
     def answer(self, outcome, reason, player):
@@ -375,8 +440,8 @@ class CanvasGame(LiveGame):
         return None
 
 
-class PairedCanvasGame(CanvasGame):
-    name = "airdrop_canvas_pair"
+class GroupCanvasGame(CanvasGame):
+    name = "airdrop_canvas_pair"  # Keep the existing channel for multi-human rounds.
     min_players = max_players = 2
 
 
@@ -417,6 +482,7 @@ class LobbyControl(GameAssets, Control):
         return {
             "mode": "lobby",
             "experiment_condition": EXPERIMENT_CONDITION,
+            "human_count": GROUP_SIZE,
             "role": pose["label"],
             "participant_id": pose["participant_id"],
             "canvas_size": CANVAS_SIZE,
@@ -472,8 +538,14 @@ class GameTrial(StaticTrial):
             key=group.seats.__getitem__,
         )
         advice_mode = policy_advice.configured_mode(experiment.var)
+        bot_count, bot_algorithm = driving_bots.validate_settings(
+            experiment.var.get("bot_count", 0),
+            experiment.var.get("bot_algorithm", driving_bots.DEFAULT_ALGORITHM),
+            condition=EXPERIMENT_CONDITION,
+        )
         config = {
             "experiment_condition": EXPERIMENT_CONDITION,
+            "human_count": GROUP_SIZE,
             "show_algorithmic_advice": advice_mode != "none",
             "world_id": world["world_id"],
             "world_url": self.assets["world"].url,
@@ -516,6 +588,8 @@ class GameTrial(StaticTrial):
                     "condition": EXPERIMENT_CONDITION,
                     "participant_ids": participant_ids,
                     "advice_mode": advice_mode,
+                    "bot_count": bot_count,
+                    "bot_algorithm": bot_algorithm,
                 },
                 page=LiveGamePage(
                     "game",
@@ -568,5 +642,5 @@ class GameTrial(StaticTrial):
         )
 
 
-class PairedGameTrial(GameTrial):
-    live_game_class = PairedCanvasGame
+class GroupGameTrial(GameTrial):
+    live_game_class = GroupCanvasGame

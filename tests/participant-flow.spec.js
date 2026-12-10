@@ -5,6 +5,8 @@ const adUrl =
   "http://127.0.0.1:5000/ad?generate_tokens=true&recruiter=hotair";
 const runRoundTests = process.env.SHARED_CANVAS_E2E === "1";
 const condition = process.env.SHARED_CANVAS_CONDITION || "social";
+const botCount = Number(process.env.SHARED_CANVAS_E2E_BOT_COUNT || 0);
+const humanCount = Number(process.env.SHARED_CANVAS_E2E_HUMAN_COUNT ?? (condition === "live" ? 2 : 1));
 const viewport = { width: 1280, height: 720 };
 
 async function assertPageLayout(page, label, selectors = ["#tutorial-panel", "#game-canvas"]) {
@@ -175,13 +177,14 @@ async function driveTutorial(page, expectedCondition) {
   await expect(canvas).toHaveAttribute("data-visible-zone-mesh-count", "1");
 
   const condition = await panel.getAttribute("data-condition");
+  if (condition === "asocial") await expect(otherDriversLegend).toHaveCount(0);
   await expect(adviceCompass).toBeHidden();
   const responsePromise = page.waitForResponse(
     (response) =>
       response.url().includes("/response") &&
       response.request().method() === "POST" &&
       response.status() === 200,
-    { timeout: 60_000 }
+    { timeout: 90_000 }
   );
   await expect(canvas).toHaveAttribute("data-tutorial-frozen", "false", {
     timeout: 12_000,
@@ -201,9 +204,22 @@ async function driveTutorial(page, expectedCondition) {
     await expect(canvas).toHaveAttribute("data-tutorial-demo-car-visible", "true");
     await expect(canvas).toHaveAttribute("data-tutorial-arrow-visible", "true");
     await expect(overview).toHaveAttribute("data-tutorial-arrow-count", "1");
-    await expect(timer).toContainText(adviceEnabled ? "Next step in" : "Tutorial ends in");
+    const hasAutonomousDemo = botCount > 0;
+    await expect(timer).toContainText(adviceEnabled || hasAutonomousDemo ? "Next step in" : "Tutorial ends in");
     await expect(adviceCompass).toBeHidden();
-    if (adviceEnabled) await expect(gameCountdown).toBeHidden();
+    if (adviceEnabled || hasAutonomousDemo) await expect(gameCountdown).toBeHidden();
+    if (hasAutonomousDemo) {
+      await expect(panel).toHaveAttribute("data-step", "autonomous_car", { timeout: 20_000 });
+      await expect(panel.getByRole("heading", { name: "Watch for autonomous cars" })).toBeVisible();
+      await expect(panel).toContainText("White cars with a roof camera drive on their own.");
+      await expect(canvas).toHaveAttribute("data-tutorial-demo-car-visible", "true");
+      await expect(canvas).toHaveAttribute("data-tutorial-arrow-visible", "true");
+      await expect(overview).toHaveAttribute("data-tutorial-arrow-count", "1");
+      await expect(adviceCompass).toBeHidden();
+      await expect(gameCountdown).toBeHidden();
+      await expect(timer).toContainText(adviceEnabled ? "Next step in" : "Tutorial ends in");
+      expect(await toolbarSlots()).toEqual(initialSlots);
+    }
   } else if (adviceEnabled) {
     await driveForward(page, () =>
       expect(panel).toHaveAttribute("data-step", "advice", { timeout: 15_000 })
@@ -215,6 +231,7 @@ async function driveTutorial(page, expectedCondition) {
   if (adviceEnabled) {
     await expect(panel).toHaveAttribute("data-step", "advice", { timeout: 20_000 });
     await expect(adviceCompass).toBeVisible();
+    await expect(canvas).toHaveAttribute("data-tutorial-demo-car-visible", "false");
     await expect(canvas).toHaveAttribute("data-tutorial-arrow-visible", "false");
     await expect(gameCountdown).toBeHidden();
     await expect(canvas).toHaveAttribute("data-tutorial-frozen", "false", {
@@ -224,7 +241,7 @@ async function driveTutorial(page, expectedCondition) {
     await expect(gameCountdown).toBeVisible();
     await driveForward(page, () => responsePromise);
   } else if (condition !== "asocial") {
-    await expect(gameCountdown).toBeVisible();
+    await expect(gameCountdown).toBeVisible({ timeout: 12_000 });
     await responsePromise;
   }
 
@@ -327,10 +344,9 @@ async function waitForRound(page, peers, previousWorld) {
       }
     });
   }, world);
-  // The renderer counts visible replay cars too; in social mode the native
-  // player list below is what should have no live peers.
+  // The renderer also counts replay cars, which aren't in the server view.
   if (condition !== "social") {
-    await expect(canvas).toHaveAttribute("data-peer-count", String(peers), { timeout: stepTimeout });
+    await expect(canvas).toHaveAttribute("data-peer-count", String(peers + botCount), { timeout: stepTimeout });
   }
   await expect.poll(() => roundState(page), { timeout: stepTimeout }).toMatchObject({
     playing: true,
@@ -338,7 +354,7 @@ async function waitForRound(page, peers, previousWorld) {
     view: { world_id: world, players: expect.any(Object) },
   });
   const state = await roundState(page);
-  expect(Object.keys(state.view.players)).toHaveLength(peers + 1);
+  expect(Object.keys(state.view.players)).toHaveLength(peers + botCount + 1);
   expect(state.view.players).toHaveProperty(state.seat);
   for (const pose of Object.values(state.view.players)) {
     expect(pose).toMatchObject({
@@ -374,8 +390,9 @@ async function witnessDriving(driver, observer) {
   return seat;
 }
 
-async function startPair(first, second, previousWorld) {
-  await Promise.all([waitForReady(first), waitForReady(second)]);
+async function startGroup(pages, previousWorld) {
+  const [first, ...others] = pages;
+  await Promise.all(pages.map(waitForReady));
   await Promise.all([
     first.waitForResponse(
       (response) => response.ok() && isPostTo(response.request(), "/response"),
@@ -383,17 +400,19 @@ async function startPair(first, second, previousWorld) {
     ),
     nextButton(first).click(),
   ]);
-  await expect(readyPrompt(second)).toBeVisible();
+  for (const page of others) await expect(readyPrompt(page)).toBeVisible();
   await expect(first.locator('#game-canvas[data-game-started="true"]')).toHaveCount(0);
-  await nextButton(second).click();
+  await Promise.all(others.map(page => nextButton(page).click()));
 
-  const [firstView, secondView] = await Promise.all([
-    waitForRound(first, 1, previousWorld),
-    waitForRound(second, 1, previousWorld),
-  ]);
-  expect(secondView.world_id).toBe(firstView.world_id);
-  expect(Object.keys(secondView.players).sort()).toEqual(Object.keys(firstView.players).sort());
-  expect((await roundState(first)).seat).not.toBe((await roundState(second)).seat);
+  const [firstView, ...otherViews] = await Promise.all(
+    pages.map(page => waitForRound(page, others.length, previousWorld))
+  );
+  for (const view of otherViews) {
+    expect(view.world_id).toBe(firstView.world_id);
+    expect(Object.keys(view.players).sort()).toEqual(Object.keys(firstView.players).sort());
+  }
+  const states = await Promise.all(pages.map(roundState));
+  expect(new Set(states.map(state => state.seat)).size).toBe(pages.length);
   return firstView;
 }
 
@@ -415,7 +434,7 @@ test.describe("Shared Canvas v2 rounds", () => {
     throw new Error(`Unknown SHARED_CANVAS_CONDITION: ${condition}`);
   }
 
-  const pairTest = condition === "live" ? test : test.skip;
+  const pairTest = condition === "live" && humanCount === 2 ? test : test.skip;
   pairTest("live pair exchanges poses, resumes, and plays consecutive worlds", async ({ browser }) => {
     test.setTimeout(16 * 60_000);
     const firstContext = await browser.newContext({ viewport });
@@ -439,7 +458,7 @@ test.describe("Shared Canvas v2 rounds", () => {
         await leaveTutorial(second);
       });
       const firstView = await test.step("Wait for both drivers to be ready", () =>
-        startPair(first, second)
+        startGroup([first, second])
       );
       const firstSeat = await test.step("Exchange revised poses in both directions", async () => {
         const seat = await witnessDriving(first, second);
@@ -489,7 +508,7 @@ test.describe("Shared Canvas v2 rounds", () => {
 
       await test.step("Start a different world and complete it with the same pair", async () => {
         await Promise.all([nextButton(first).click(), nextButton(second).click()]);
-        const secondView = await startPair(first, second, firstView.world_id);
+        const secondView = await startGroup([first, second], firstView.world_id);
         expect(await Promise.all([participantId(first), participantId(second)])).toEqual(ids);
         expect(secondView.collected_coin_ids).toEqual([]);
         expect(secondView.bonus).toBe(0);
@@ -504,7 +523,7 @@ test.describe("Shared Canvas v2 rounds", () => {
   });
 
   for (const soloCondition of ["asocial", "social"]) {
-    const soloTest = condition === soloCondition ? test : test.skip;
+    const soloTest = condition === soloCondition && humanCount === 1 ? test : test.skip;
     soloTest(`${soloCondition} starts and completes with no live peers`, async ({ page }) => {
       test.setTimeout(9 * 60_000);
       await page.setViewportSize(viewport);
@@ -526,8 +545,69 @@ test.describe("Shared Canvas v2 rounds", () => {
         soloCondition === "social" && expect.poll(
           () => page.evaluate(() => Number(document.querySelector("#game-canvas")?.dataset.peerCount || 0)),
           { timeout: roundTimeout, message: "Social solo renders recorded cars without live peers" }
-        ).toBeGreaterThan(0),
+        ).toBeGreaterThan(botCount),
       ]);
     });
+  }
+});
+
+test("roof-camera cars appear under Others and resume on reload", async ({ browser }) => {
+  test.skip(condition === "asocial" || botCount === 0, "Requires bots in social or live mode.");
+  test.setTimeout(Math.max(360_000, humanCount * 140_000));
+  const contexts = await Promise.all(
+    Array.from({ length: humanCount }, () => browser.newContext({ viewport }))
+  );
+  try {
+    const pages = [];
+    for (const context of contexts) {
+      const page = await context.newPage();
+      await page.bringToFront();
+      await driveTutorial(page, condition);
+      pages.push(page);
+    }
+
+    const [first, ...peers] = pages;
+    let view;
+    if (peers.length) {
+      await first.bringToFront();
+      await exerciseLobby(first);
+      await Promise.all(peers.map(leaveTutorial));
+      view = await startGroup(pages);
+      await witnessDriving(peers.at(-1), first);
+    } else {
+      await leaveTutorial(first);
+      await waitForReady(first);
+      await nextButton(first).click();
+      view = await waitForRound(first, 0);
+    }
+
+    await expect(first.locator("#other-drivers-legend")).toHaveText("Others");
+    const keys = Object.keys(view.players);
+    const cameraCars = Object.values(view.players).filter(pose => pose.vehicle_model === "roof_camera");
+    expect(cameraCars).toHaveLength(botCount);
+    expect(cameraCars.every(pose => pose.label === "Other driver")).toBe(true);
+    await expect.poll(async () => Number(await gameCanvas(first).getAttribute("data-peer-count")))
+      .toBeGreaterThanOrEqual(peers.length + botCount);
+    if (condition === "social") {
+      await expect.poll(
+        async () => Number(await gameCanvas(first).getAttribute("data-peer-count")),
+        { timeout: roundTimeout, message: "Recorded and server-driven cars render together" },
+      ).toBeGreaterThan(peers.length + botCount);
+    }
+    await first.bringToFront();
+    await first.reload();
+    const resumed = await waitForRound(first, peers.length);
+    expect(resumed.world_id).toBe(view.world_id);
+    expect(Object.keys(resumed.players).sort()).toEqual(keys.sort());
+    for (const pose of cameraCars) {
+      expect(resumed.players[pose.participant_id].vehicle_model).toBe("roof_camera");
+    }
+    await expect.poll(async () => {
+      const { view: current } = await roundState(first);
+      return keys.filter(key => current.players[key].revision > view.players[key].revision).length;
+    }).toBeGreaterThanOrEqual(botCount);
+    if (peers.length) await witnessDriving(peers.at(-1), first);
+  } finally {
+    await Promise.all(contexts.map(context => context.close()));
   }
 });

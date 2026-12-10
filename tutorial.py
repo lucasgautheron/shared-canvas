@@ -9,7 +9,10 @@ from . import game, policy_advice
 
 
 def tutorial_steps(
-    condition: str | None = None, *, show_algorithmic_advice: bool
+    condition: str | None = None,
+    *,
+    show_algorithmic_advice: bool,
+    show_autonomous_car: bool = False,
 ) -> list[str]:
     """Return the tutorial steps enabled for the selected condition."""
 
@@ -26,6 +29,8 @@ def tutorial_steps(
     ]
     if condition in {"social", "live"}:
         steps.append("other_car")
+        if show_autonomous_car:
+            steps.append("autonomous_car")
     if show_algorithmic_advice:
         steps.append("advice")
     return steps
@@ -46,27 +51,21 @@ def tutorial_player(participant_id: int) -> dict:
     }
 
 
-def tutorial_answer(participant_id: int, *, show_algorithmic_advice: bool) -> dict:
-    """Return the structured tutorial answer used by PsyNet bots."""
-
-    steps = tutorial_steps(show_algorithmic_advice=show_algorithmic_advice)
-    return {
-        "completed_tutorial": True,
-        "experiment_condition": game.EXPERIMENT_CONDITION,
-        "participant_id": int(participant_id),
-        "completed_steps": steps,
-        "step_elapsed_ms": {step: 0 for step in steps},
-    }
-
 class TutorialControl(game.GameAssets, Control):
     """Deterministic solo tutorial using the production driving renderer."""
 
     external_template = "game.html"
     macro = "game_control"
 
-    def __init__(self, participant, *, show_algorithmic_advice: bool):
+    def __init__(
+        self, participant, *, show_algorithmic_advice: bool, show_autonomous_car: bool
+    ):
         self.participant = participant
         self.show_algorithmic_advice = show_algorithmic_advice
+        self.steps = tutorial_steps(
+            show_algorithmic_advice=show_algorithmic_advice,
+            show_autonomous_car=show_autonomous_car,
+        )
         super().__init__(show_next_button=False)
 
     @property
@@ -128,13 +127,11 @@ class TutorialControl(game.GameAssets, Control):
                 "game_end_ms": 10 * 60 * 1000,
             },
             "tutorial": {
-                "steps": tutorial_steps(
-                    show_algorithmic_advice=self.show_algorithmic_advice
-                ),
+                "steps": self.steps,
                 "intro_duration_ms": 5_000,
                 "cue_blink_period_ms": 800,
                 "overview_play_duration_ms": 4_000,
-                "final_car_duration_ms": 15_000,
+                "car_demo_duration_ms": 15_000,
                 "movement_threshold": game.TUTORIAL_MOVEMENT_THRESHOLD,
                 "movement_min_duration_ms": 5_000,
                 "reward_id": reward["id"],
@@ -160,22 +157,28 @@ class TutorialControl(game.GameAssets, Control):
         return raw_answer
 
     def get_bot_response(self, experiment, bot, page, prompt):
-        return tutorial_answer(
-            bot.id, show_algorithmic_advice=self.show_algorithmic_advice
-        )
+        return {
+            "completed_tutorial": True,
+            "experiment_condition": game.EXPERIMENT_CONDITION,
+            "participant_id": int(bot.id),
+            "completed_steps": self.steps,
+            "step_elapsed_ms": {step: 0 for step in self.steps},
+        }
 
 
 def tutorial_page(experiment, participant: Participant):
     """Show the condition-aware guided driving tutorial."""
 
+    show_autonomous_car = experiment.var.get("bot_count", 0) > 0
     return ModularPage(
         game.TUTORIAL_PAGE_LABEL,
         "",
         TutorialControl(
             participant,
             show_algorithmic_advice=policy_advice.configured_mode(experiment.var) != "none",
+            show_autonomous_car=show_autonomous_car,
         ),
         save_answer="guided_driving_tutorial",
-        time_estimate=150,
+        time_estimate=165 if show_autonomous_car else 150,
         requires_full_page_reload=True,
     )

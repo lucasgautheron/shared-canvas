@@ -23,22 +23,26 @@ from psynet.trial.static import StaticTrialMaker
 from pydantic import ValidationError
 from sqlalchemy.orm.exc import NoResultFound
 
-from . import game, lobby, policy_advice, tutorial
+from . import driving_bots, game, lobby, policy_advice, tutorial
 
 EXPERIMENT_CONDITION = "social"
 ADVICE_MODE = "individualistic"  # "none", "collective", or "individualistic"
+HUMAN_COUNT = None  # Total humans per round; None uses 2 in live, 1 otherwise.
+BOT_COUNT = 0
+BOT_ALGORITHM = "individualistic"  # "collective" or "individualistic"
 policy_advice.validate_mode(ADVICE_MODE)
-game.configure_experiment(EXPERIMENT_CONDITION)
+driving_bots.validate_settings(BOT_COUNT, BOT_ALGORITHM, condition=EXPERIMENT_CONDITION)
+game.configure_experiment(EXPERIMENT_CONDITION, HUMAN_COUNT)
 
 
 def _introduction_page() -> InfoPage:
     """Build condition-specific instructions with one sentence per paragraph."""
 
-    condition_paragraph = {
-        "asocial": "You will play by yourself.",
-        "social": ("You will play in real time with other players."),
-        "live": "You will play in real time with other players.",
-    }[EXPERIMENT_CONDITION]
+    condition_paragraph = (
+        "You will play by yourself."
+        if EXPERIMENT_CONDITION == "asocial"
+        else "Other drivers will also be on the map."
+    )
 
     content = tags.div()
     with content:
@@ -75,6 +79,8 @@ class Exp(psynet.experiment.Experiment):
     variables_initial_values: ClassVar[dict] = {
         "experiment_condition": EXPERIMENT_CONDITION,
         "advice_mode": ADVICE_MODE,
+        "bot_count": BOT_COUNT,
+        "bot_algorithm": BOT_ALGORITHM,
         "group_size": game.GROUP_SIZE,
         "canvas_size": game.CANVAS_SIZE,
         "trial_seconds": game.TRIAL_SECONDS,
@@ -110,9 +116,7 @@ class Exp(psynet.experiment.Experiment):
         StaticTrialMaker(
             id_="game_worlds",
             trial_class=(
-                game.PairedGameTrial
-                if EXPERIMENT_CONDITION == "live"
-                else game.GameTrial
+                game.GroupGameTrial if game.GROUP_SIZE > 1 else game.GameTrial
             ),
             nodes=game.get_world_nodes,
             expected_trials_per_participant=game.SESSION_TRIALS_PER_PARTICIPANT,
@@ -123,7 +127,7 @@ class Exp(psynet.experiment.Experiment):
         ),
     )
 
-    test_n_bots = 4
+    test_n_bots = game.GROUP_SIZE * ((4 + game.GROUP_SIZE - 1) // game.GROUP_SIZE)
     test_mode = "parallel"
 
     @experiment_route("/lobby/presence", methods=["POST"])
@@ -137,7 +141,7 @@ class Exp(psynet.experiment.Experiment):
             participant = cls.get_participant_from_unique_id(body["unique_id"])
         except NoResultFound:
             abort(401)
-        if EXPERIMENT_CONDITION != "live":
+        if game.GROUP_SIZE == 1:
             return {"active": False, "peers": {}}
         try:
             pose = lobby.LobbyPose.model_validate(body.get("pose"))
@@ -152,7 +156,8 @@ class Exp(psynet.experiment.Experiment):
         practice = participant.var.guided_driving_tutorial
         assert practice["completed_tutorial"]
         assert practice["completed_steps"] == tutorial.tutorial_steps(
-            show_algorithmic_advice=policy_advice.configured_mode(self.var) != "none"
+            show_algorithmic_advice=policy_advice.configured_mode(self.var) != "none",
+            show_autonomous_car=self.var.get("bot_count", 0) > 0,
         )
         trials = game.GameTrial.query.filter_by(participant_id=bot.id).all()
         assert len(trials) == game.SESSION_TRIALS_PER_PARTICIPANT

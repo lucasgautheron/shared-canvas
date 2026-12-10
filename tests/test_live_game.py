@@ -17,7 +17,7 @@ canvas = importlib.import_module(f"{ROOT.name}.game")
 @pytest.fixture
 def game():
     return LocalGame(
-        canvas.PairedCanvasGame,
+        canvas.GroupCanvasGame,
         players=2,
         settings={
             "condition": "live",
@@ -139,6 +139,213 @@ def test_incomplete_round_records_only_earned_bonus(game):
     assert not game.answer(0, PLAYERS_LEFT)["completed_live_canvas"]
 
 
+def driving_game(
+    *,
+    condition="social",
+    humans=None,
+    count=2,
+    algorithm="individualistic",
+    obstacles=(),
+    targets=(),
+    start=True,
+):
+    humans = canvas.human_group_size(condition, humans)
+    return LocalGame(
+        canvas.GroupCanvasGame if humans > 1 else canvas.CanvasGame,
+        players=humans,
+        start=start,
+        settings={
+            "condition": condition,
+            "bot_count": count,
+            "bot_algorithm": algorithm,
+            "advice_mode": "none",
+            "world": {
+                "seed": 51,
+                "world_id": "test-world",
+                "session_label": "test-session",
+                "canvas_size": 640,
+                "projection": {
+                    "lat_min": 34.0,
+                    "lat_max": 36.0,
+                    "lng_min": -98.0,
+                    "lng_max": -96.0,
+                    "scale": 100.0,
+                },
+                "trial_seconds": 300,
+                "raw_time_min_ms": 1_000_000,
+                "raw_time_max_ms": 1_000_000 + 6 * 3_600_000,
+                "max_player_speed": 20,
+                "spawn_points": [{"x": x, "y": 320} for x in (296, 320, 344, 368)],
+                "lake_obstacles": list(obstacles),
+                "reward_targets": list(targets),
+            },
+        },
+    )
+
+
+@pytest.mark.parametrize("condition", ["social", "live"])
+def test_driving_bots_appear_as_other_drivers_without_occupying_human_seats(condition):
+    base = driving_game(condition=condition, count=0)
+    game = driving_game(condition=condition)
+    assert "driving_bots" not in base.outcome()
+    assert game.state["players"] == base.state["players"]
+    before = game.view(0)["players"]
+    human_poses = base.view(0)["players"]
+    assert len(before) == len(human_poses) + 2
+    assert {key: before[key] for key in human_poses} == human_poses
+    for key in before.keys() - human_poses.keys():
+        assert before[key].keys() == before["0"].keys() | {"vehicle_model"}
+        assert before[key]["vehicle_model"] == "roof_camera"
+        assert before[key]["label"] == "Other driver"
+    assert game.outcome()["participant_ids"] == base.outcome()["participant_ids"]
+    assert game.answer(0) == base.answer(0)
+    assert "advice_target" not in game.view(0)
+    if condition == "live":
+        assert game.view(1)["players"] == before
+
+
+def test_asocial_rejects_bots_and_only_shows_the_participant():
+    with pytest.raises(AssertionError, match="BOT_COUNT must be 0 in asocial mode"):
+        driving_game(condition="asocial", count=1)
+    game = driving_game(condition="asocial", count=0)
+    assert set(game.view(0)["players"]) == {"0"}
+    assert "driving_bots" not in game.outcome()
+
+
+@pytest.mark.parametrize(
+    ("condition", "default"), [("asocial", 1), ("social", 1), ("live", 2)]
+)
+def test_default_human_group_size(condition, default):
+    assert canvas.human_group_size(condition) == default
+
+
+@pytest.mark.parametrize(
+    ("condition", "count"),
+    [("asocial", 2), ("live", 1), ("social", True), ("social", 0), ("live", 7)],
+)
+def test_incompatible_human_group_sizes_are_rejected(condition, count):
+    with pytest.raises(ValueError, match="HUMAN_COUNT"):
+        canvas.human_group_size(condition, count)
+
+
+@pytest.mark.parametrize("condition", ["social", "live"])
+def test_three_humans_share_a_round_and_resume_with_bots(monkeypatch, condition):
+    monkeypatch.setattr(canvas.GroupCanvasGame, "min_players", 3)
+    monkeypatch.setattr(canvas.GroupCanvasGame, "max_players", 3)
+    game = driving_game(condition=condition, humans=3)
+    assert len(game.outcome()["participant_ids"]) == 3
+    before = game.view(0)["players"]
+    assert set(before) == {"0", "1", "2", "driver:1", "driver:2"}
+    assert all(game.view(seat)["players"] == before for seat in range(3))
+    game.leave(2, now=1)
+    game.join(2, now=2)
+    assert game.view(2)["players"] == before
+
+
+@pytest.mark.parametrize(
+    "count,algorithm",
+    [(True, "collective"), (-1, "collective"), (9, "collective"), (0, "none")],
+)
+def test_driving_bot_settings_are_validated(count, algorithm):
+    with pytest.raises(ValueError, match="BOT_"):
+        driving_game(count=count, algorithm=algorithm)
+
+
+def test_driving_bots_follow_only_issued_guidance_and_resume(monkeypatch):
+    start = 1_000_000
+    monkeypatch.setattr(
+        canvas.policy_advice,
+        "warning_goals",
+        lambda _: (
+            (start + 300_000, start + 900_000, None, (35.25, -97.0), "Tornado Warning"),
+            (start + 300_000, start + 900_000, None, (35.6, -96.8), "Tornado Warning"),
+        ),
+    )
+    individual = driving_game(algorithm="individualistic", start=False)
+    collective = driving_game(algorithm="collective")
+
+    def bot_state(game):
+        return game.state["driving_bots"]
+
+    def positions():
+        return [(p["x"], p["y"]) for p in bot_state(individual)["poses"]]
+
+    original = positions()
+    individual.tick(1)
+    assert positions() == original
+    assert bot_state(individual)["dispatch"]["bucket"] == -1
+    individual.start()
+    individual.tick(0)
+    individual.tick(4)
+    assert positions() == original
+    assert bot_state(individual)["dispatch"]["targets"] == [None, None]
+    individual.tick(4.2)
+    collective.tick(4.2)
+    assert positions() == original
+    assert (
+        bot_state(individual)["dispatch"]["targets"]
+        != bot_state(collective)["dispatch"]["targets"]
+    )
+    individual.tick(4.3)
+    assert (
+        0
+        < max(np.linalg.norm(np.subtract(a, b)) for a, b in zip(original, positions()))
+        <= 2.001
+    )
+    before = individual.view(0)["players"]
+    individual.leave(0, now=4.4)
+    individual.join(0, now=4.5)
+    assert individual.view(0)["players"] == before
+    individual.tick(4.6)
+    assert individual.view(0)["players"] != before
+
+
+def test_driving_bots_and_human_collect_independently(monkeypatch):
+    monkeypatch.setattr(canvas.policy_advice, "warning_goals", lambda _: ())
+    # The long collection line crosses every deterministic spawn.
+    target = {
+        "id": "test-target",
+        "x": 20,
+        "y": 320,
+        "line": [[20, 320], [620, 320]],
+        "radius": 4,
+        "start_ms": 1000,
+        "end_ms": 2000,
+    }
+    game = driving_game(targets=[target])
+    game.tick(0.9)
+    assert all(
+        not driver["score"]
+        for driver in game.outcome()["driving_bots"]["drivers"].values()
+    )
+    game.tick(1)
+    assert game.view(0)["collected_coin_ids"] == []
+    assert game.view(0)["bonus"] == 0
+    game.send(0, collect(y=321), now=1.5)
+    game.tick(1.75)
+    game.tick(2.1)
+    outcome = game.outcome()
+    assert [
+        driver["score"] for driver in outcome["driving_bots"]["drivers"].values()
+    ] == [1, 1]
+    assert game.answer(0)["collected_coin_ids"] == ["test-target"]
+    assert game.game.performance_reward(outcome, FINISHED, 0) == 0.1
+    assert "driving_bots" not in game.answer(0)
+
+
+def test_bot_movement_cannot_tunnel_through_a_lake(monkeypatch):
+    monkeypatch.setattr(canvas.policy_advice, "warning_goals", lambda _: ())
+    lake = {"points": [[400, 40], [410, 40], [410, 600], [400, 600]]}
+    game = driving_game(count=1, obstacles=[lake])
+    game.tick(0)
+    bots = game.state["driving_bots"]
+    pose = bots["poses"][0]
+    assert pose["x"] < 400
+    bots["dispatch"]["targets"] = [{"x": 550, "y": 320}]
+    game.tick(12)
+    assert game.view(0)["players"][pose["participant_id"]]["x"] < 400
+
+
 @pytest.mark.parametrize(
     ("mode", "settings"),
     [
@@ -170,7 +377,7 @@ def test_advice_is_causal_private_and_updated_on_the_archive_clock(
 
     monkeypatch.setattr(canvas.policy_advice, "warning_goals", warning_goals)
     game = LocalGame(
-        canvas.PairedCanvasGame,
+        canvas.GroupCanvasGame,
         players=2,
         settings={
             "condition": "live",
