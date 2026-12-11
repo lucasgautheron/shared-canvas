@@ -362,6 +362,8 @@ async function exerciseLobby(page) {
   expect(await presence.json()).toEqual({ active: true, peers: {} });
   const lobby = page.locator('#game-canvas[aria-label="3D waiting room"]');
   await expect(lobby).toBeVisible();
+  await expect(page.getByText("You will now be playing the game. Your car speed will be limited to 60 mph.")).toBeVisible();
+  await expect(readyPrompt(page)).toHaveCount(0);
   await lobby.focus();
   const moving = await driveForward(page, () =>
     waitForPresence(page, ({ pose }) => Math.hypot(pose.vx, pose.vy) > 0)
@@ -450,22 +452,9 @@ async function witnessDriving(driver, observer) {
   return seat;
 }
 
-async function startGroup(pages, previousWorld) {
-  const [first, ...others] = pages;
-  await Promise.all(pages.map(waitForReady));
-  await Promise.all([
-    first.waitForResponse(
-      (response) => response.ok() && isPostTo(response.request(), "/response"),
-      { timeout: stepTimeout }
-    ),
-    nextButton(first).click(),
-  ]);
-  for (const page of others) await expect(readyPrompt(page)).toBeVisible();
-  await expect(first.locator('#game-canvas[data-game-started="true"]')).toHaveCount(0);
-  await Promise.all(others.map(page => nextButton(page).click()));
-
+async function waitForGroupRound(pages, previousWorld) {
   const [firstView, ...otherViews] = await Promise.all(
-    pages.map(page => waitForRound(page, others.length, previousWorld))
+    pages.map(page => waitForRound(page, pages.length - 1, previousWorld))
   );
   for (const view of otherViews) {
     expect(view.world_id).toBe(firstView.world_id);
@@ -487,6 +476,87 @@ async function waitForFeedback(page, world) {
   await expect(bonus).toBeVisible();
   return bonus;
 }
+
+test("live countdown freezes every driver and releases them on the shared clock", async ({ browser }) => {
+  test.skip(condition !== "live" || process.env.SHARED_CANVAS_COUNTDOWN_E2E !== "1",
+    "Requires a live preview with tutorial and practice skipped.");
+  test.setTimeout(120_000);
+  const contexts = await Promise.all(Array.from({ length: liveSeats }, () =>
+    browser.newContext({ viewport })
+  ));
+  let releaseMap;
+  const mapGate = new Promise(resolve => { releaseMap = resolve; });
+  try {
+    const pages = await Promise.all(contexts.map(async context => {
+      const page = await context.newPage();
+      await page.addInitScript(() => {
+        const probe = window.countdownProbe = { numbers: [], audio: [], go: null };
+        new MutationObserver(() => {
+          const overlay = document.querySelector("#waiting-overlay.round-countdown");
+          const countdown = overlay?.textContent;
+          if (countdown && probe.numbers.at(-1) !== countdown) probe.numbers.push(countdown);
+          const game = document.querySelector('#game-canvas[aria-label="3D airdrop driving area"]');
+          if (game?.dataset.gameStarted === "true") probe.go ??= performance.timeOrigin + performance.now();
+        }).observe(document, { subtree: true, childList: true, attributes: true });
+        const play = HTMLMediaElement.prototype.play;
+        HTMLMediaElement.prototype.play = function () {
+          const sound = new URL(this.src, location.href).pathname.split("/").at(-1);
+          const playback = play.call(this);
+          if (["live-countdown.mp3", "starting-alarm.mp3"].includes(sound)) {
+            playback.then(() => probe.audio.push(sound), () => {});
+          }
+          return playback;
+        };
+      });
+      await page.goto(adUrl);
+      const intro = page.getByRole("heading", { name: "Airdrop collection game" });
+      const begin = page.locator("#begin-button:visible");
+      const consent = page.locator("#consent:visible");
+      await expect(begin.or(consent).or(intro).first()).toBeVisible({ timeout: 60_000 });
+      if (await begin.isVisible()) await begin.click();
+      await expect(consent.or(intro).first()).toBeVisible({ timeout: stepTimeout });
+      if (await consent.isVisible()) await consent.click();
+      await expect(intro).toBeVisible({ timeout: stepTimeout });
+      return page;
+    }));
+    const last = pages.at(-1);
+    await last.route("**/asset/**", async route => {
+      if (route.request().resourceType() === "fetch") await mapGate;
+      await route.continue();
+    });
+    await Promise.all(pages.map(page => nextButton(page).click()));
+    const first = pages[0];
+    await expect(first.locator("#waiting-overlay")).toContainText(/\d+ ready/, { timeout: stepTimeout });
+    await expect(gameCanvas(first)).toHaveAttribute("data-game-started", "false");
+    releaseMap();
+
+    await Promise.all(pages.map(async page => {
+      await expect(page.locator("#waiting-overlay")).toHaveClass(/round-countdown/, { timeout: stepTimeout });
+      await page.keyboard.press("ArrowUp");
+      await expect(gameCanvas(page)).toHaveAttribute("data-game-started", "false");
+      await expect(page.locator("#speed-gauge")).toHaveAttribute("aria-valuenow", "0");
+      await expect(page.locator("#game-time-left")).toHaveText("03:00");
+    }));
+    await waitForGroupRound(pages);
+    const probes = await Promise.all(pages.map(page => page.evaluate(() => window.countdownProbe)));
+    for (const { numbers, audio, go } of probes) {
+      expect(numbers).toEqual(["5", "4", "3", "2", "1"]);
+      expect(audio).toEqual(["live-countdown.mp3", "starting-alarm.mp3"]);
+      expect(go).not.toBeNull();
+    }
+    const starts = probes.map(probe => probe.go);
+    expect(Math.max(...starts) - Math.min(...starts)).toBeLessThan(350);
+    await witnessDriving(first, last);
+
+    await first.reload();
+    await expect(gameCanvas(first)).toHaveAttribute("data-game-started", "true", { timeout: stepTimeout });
+    expect(await first.evaluate(() => window.countdownProbe.numbers)).toEqual([]);
+    expect(await first.evaluate(() => window.countdownProbe.audio)).toEqual([]);
+  } finally {
+    releaseMap();
+    await Promise.all(contexts.map(context => context.close()));
+  }
+});
 
 test.describe("Shared Canvas v2 rounds", () => {
   test.skip(!runRoundTests, "Set SHARED_CANVAS_E2E=1 to run multi-minute rounds.");
@@ -517,8 +587,8 @@ test.describe("Shared Canvas v2 rounds", () => {
         await exerciseLobby(first);
         await leaveTutorial(second);
       });
-      const firstView = await test.step("Wait for both drivers to be ready", () =>
-        startGroup([first, second])
+      const firstView = await test.step("Start automatically when both drivers are ready", () =>
+        waitForGroupRound([first, second])
       );
       const firstSeat = await test.step("Exchange revised poses in both directions", async () => {
         const seat = await witnessDriving(first, second);
@@ -567,8 +637,13 @@ test.describe("Shared Canvas v2 rounds", () => {
       });
 
       await test.step("Start a different world and complete it with the same pair", async () => {
-        await Promise.all([nextButton(first).click(), nextButton(second).click()]);
-        const secondView = await startGroup([first, second], firstView.world_id);
+        const feedback = (page) => page.getByRole("heading", { name: "Navigation complete" });
+        await nextButton(first).click();
+        await expect(feedback(first)).toBeHidden();
+        await expect(feedback(second)).toBeVisible();
+        await expect(first.locator('#game-canvas[data-game-started="true"]')).toHaveCount(0);
+        await nextButton(second).click();
+        const secondView = await waitForGroupRound([first, second], firstView.world_id);
         expect(await Promise.all([participantId(first), participantId(second)])).toEqual(ids);
         expect(secondView.collected_coin_ids).toEqual([]);
         expect(secondView.bonus).toBe(0);
@@ -632,7 +707,7 @@ test("roof-camera cars appear under Others and resume on reload", async ({ brows
       await first.bringToFront();
       await exerciseLobby(first);
       await Promise.all(peers.map(leaveTutorial));
-      view = await startGroup(pages);
+      view = await waitForGroupRound(pages);
       await witnessDriving(peers.at(-1), first);
     } else {
       await leaveTutorial(first);

@@ -587,9 +587,18 @@
   pointer-events: none;
 }
 .waiting-overlay.lobby-overlay {
-  background: rgba(248, 251, 255, 0.38);
-  font-size: 2rem;
+  align-items: flex-start;
+  padding-top: 0.5rem;
+  background: transparent;
+  font-size: clamp(1rem, 3vw, 2rem);
   text-shadow: 0 1px 10px rgba(255, 255, 255, 0.9);
+}
+.waiting-overlay.round-countdown {
+  background: rgba(15, 27, 44, 0.35);
+  color: #fff;
+  font-size: clamp(3rem, 10vw, 8rem);
+  font-variant-numeric: tabular-nums;
+  text-shadow: 0 2px 8px #0f1b2c;
 }
 .waiting-overlay.hidden {
   display: none;

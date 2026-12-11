@@ -6,7 +6,7 @@ import time
 from dallinger.db import redis_conn
 from pydantic import BaseModel, ConfigDict, Field
 
-from .game import CANVAS_SIZE, GROUPER_ID, lobby_spawn_for_participant
+from .game import GROUPER_ID, LOBBY_CANVAS_SIZE, lobby_spawn_for_participant
 
 PRESENCE_TTL_SECONDS = 2
 
@@ -14,8 +14,8 @@ PRESENCE_TTL_SECONDS = 2
 class LobbyPose(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid", allow_inf_nan=False)
 
-    x: float = Field(ge=0, le=CANVAS_SIZE)
-    y: float = Field(ge=0, le=CANVAS_SIZE)
+    x: float = Field(ge=0, le=LOBBY_CANVAS_SIZE)
+    y: float = Field(ge=0, le=LOBBY_CANVAS_SIZE)
     vx: float
     vy: float
     heading: float

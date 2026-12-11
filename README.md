@@ -55,7 +55,12 @@ tracks. It does not include bots.
 - `live`: `HUMAN_COUNT` sets the live seats (2–6, default 2); no replays.
 
 Leaving `HUMAN_COUNT = None` in social mode keeps the default limit of 16
-replay tracks. Rounds wait only for the configured live humans.
+replay tracks. In live rounds, once every driver's game page is ready, a
+short "Get ready" pause and a shared five-second countdown run before the
+three-minute scored clock starts.
+
+`ENABLE_TUTORIAL_AND_PRACTICE` in `experiment.py` defaults to `True`. Set it
+to `False` to skip both in a preview, and keep it enabled for data collection.
 
 For a browser check, run `psynet debug local --legacy --isolated --no-browsers`.
 With Playwright installed, run `npx playwright test tests/participant-flow.spec.js`
@@ -65,6 +70,9 @@ matching condition for Playwright. This variable selects tests only; it does
 not configure the experiment. If the server uses a non-default count, set
 `SHARED_CANVAS_E2E_HUMAN_COUNT` to the server's `HUMAN_COUNT`. Use one browser
 profile or context per live seat.
+For a countdown-only smoke test on a live preview with
+`ENABLE_TUTORIAL_AND_PRACTICE = False`, set `SHARED_CANVAS_COUNTDOWN_E2E=1`
+and filter with `-g "live countdown"`.
 
 ## Algorithmic advice
 

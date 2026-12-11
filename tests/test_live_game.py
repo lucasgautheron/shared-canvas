@@ -12,13 +12,14 @@ from psynet.live_game.testing import LocalGame
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT.parent))
 canvas = importlib.import_module(f"{ROOT.name}.game")
+GO = canvas.GroupCanvasGame.start_delay_seconds
 
 
-@pytest.fixture
-def game():
+def group_game(start=True):
     return LocalGame(
         canvas.GroupCanvasGame,
         players=2,
+        start=start,
         settings={
             "condition": "live",
             "world": {
@@ -42,6 +43,11 @@ def game():
     )
 
 
+@pytest.fixture
+def game():
+    return group_game()
+
+
 def collect(**overrides):
     return canvas.Collect(
         **{
@@ -56,9 +62,9 @@ def collect(**overrides):
 
 
 def test_collection_is_per_player_and_private(game):
-    game.send(0, collect(), now=1.5)
+    game.send(0, collect(), now=GO + 1.5)
     with pytest.raises(Reject, match="already_awarded"):
-        game.send(0, collect(), now=1.5)
+        game.send(0, collect(), now=GO + 1.5)
     assert game.view(0)["collected_coin_ids"] == ["test-target"]
     partner_view = game.view(1)
     assert partner_view["collected_coin_ids"] == []
@@ -66,7 +72,7 @@ def test_collection_is_per_player_and_private(game):
     assert "targets" not in partner_view
     assert "advice_target" not in partner_view
     assert "participant_ids" not in partner_view["psynet"]
-    game.send(1, collect(), now=1.5)
+    game.send(1, collect(), now=GO + 1.5)
     outcome = game.outcome()
     for player in range(2):
         answer = game.answer(player)
@@ -92,12 +98,12 @@ def test_collection_is_per_player_and_private(game):
 )
 def test_rejected_collection_does_not_change_results(game, now, fields, reason):
     with pytest.raises(Reject, match=reason):
-        game.send(0, collect(**fields), now=now)
+        game.send(0, collect(**fields), now=GO + now)
     assert game.answer(0)["coin_bonus"] == 0
 
 
 def test_collection_accepts_bounded_delivery_delay(game):
-    game.send(0, collect(game_time_ms=2000), now=2.75)
+    game.send(0, collect(game_time_ms=2000), now=GO + 2.75)
     assert game.answer(0)["coin_bonus"] == 0.10
 
 
@@ -112,16 +118,16 @@ def test_reconnect_resumes_last_pose_and_timeout_does_not_restart_the_game(game)
         client_time=1500,
         game_time_ms=1500,
     )
-    game.send(0, position, now=1.5)
-    game.send(0, collect(), now=1.5)
-    game.leave(0, now=2)
-    game.join(0, now=3)
+    game.send(0, position, now=GO + 1.5)
+    game.send(0, collect(), now=GO + 1.5)
+    game.leave(0, now=GO + 2)
+    game.join(0, now=GO + 3)
     with pytest.raises(Reject, match="stale_position"):
-        game.send(0, position.model_copy(update={"x": 201}), now=3.1)
+        game.send(0, position.model_copy(update={"x": 201}), now=GO + 3.1)
     assert game.view(0)["players"]["0"]["speed"] == -1
     assert game.view(1)["players"]["0"]["x"] == 101
     assert game.view(0)["bonus"] == 0.10
-    game.tick(canvas.TRIAL_SECONDS)
+    game.tick(GO + canvas.TRIAL_SECONDS)
     assert game.is_over()
     assert game.end_reason() == FINISHED
     assert game.answer(0)["final_position"] == {"x": 101, "y": 102, "vx": -1, "vy": 0}
@@ -130,13 +136,42 @@ def test_reconnect_resumes_last_pose_and_timeout_does_not_restart_the_game(game)
 def test_incomplete_round_records_only_earned_bonus(game):
     assert not game.answer(0, TOO_FEW_READY)["completed_live_canvas"]
     assert game.answer(0, TOO_FEW_READY)["final_position"] is None
-    game.send(0, collect(), now=1.5)
-    game.leave(1, now=2)
-    game.tick(2 + game.game.away_timeout + 0.01)
+    game.send(0, collect(), now=GO + 1.5)
+    game.leave(1, now=GO + 2)
+    game.tick(GO + 2 + game.game.away_timeout + 0.01)
     assert game.is_over()
     assert game.end_reason() == PLAYERS_LEFT
     assert game.answer(0, PLAYERS_LEFT)["coin_bonus"] == 0.10
     assert not game.answer(0, PLAYERS_LEFT)["completed_live_canvas"]
+
+
+def test_live_countdown_starts_on_last_ready_and_preserves_scored_duration():
+    game = group_game(start=False)
+    ready = {"type": "psynet_ready", "message": {}}
+    game.send(0, ready, now=1)
+    assert game.view(0)["psynet"]["started_at"] is None
+    with pytest.raises(Reject, match="hasn't started"):
+        game.send(0, collect(), now=2)
+    game.send(1, ready, now=3)
+    assert game.view(0)["psynet"]["started_at"] == game.view(1)["psynet"]["started_at"] == 3
+
+    # LocalGame uses seconds relative to PsyNet's start from here on.
+    assert GO - canvas.LIVE_START_BUFFER_SECONDS == 5
+    before = game.view(0)["players"]
+    assert game.bot(0, now=GO - 0.1) is None
+    position = game.bot(0, now=GO)
+    assert position["message"]["game_time_ms"] == 0
+    for action in (position, collect()):
+        with pytest.raises(Reject, match="countdown_in_progress"):
+            game.send(0, action, now=GO - 0.1)
+    assert game.view(1)["players"] == before
+    assert game.view(0)["bonus"] == 0
+    game.send(0, position, now=GO)
+    assert game.view(1)["players"]["0"]["revision"] == before["0"]["revision"] + 1
+    game.tick(GO + canvas.TRIAL_SECONDS - 0.1)
+    assert not game.is_over()
+    game.tick(GO + canvas.TRIAL_SECONDS)
+    assert game.end_reason() == FINISHED
 
 
 def driving_game(
@@ -328,18 +363,20 @@ def test_driving_bots_and_human_collect_independently(monkeypatch):
         "start_ms": 1000,
         "end_ms": 2000,
     }
-    game = driving_game(targets=[target])
-    game.tick(0.9)
+    game = driving_game(condition="live", targets=[target])
+    game.tick(GO - 0.1)
+    assert game.state["driving_bots"]["dispatch"]["bucket"] == -1
+    game.tick(GO + 0.9)
     assert all(
         not driver["score"]
         for driver in game.outcome()["driving_bots"]["drivers"].values()
     )
-    game.tick(1)
+    game.tick(GO + 1)
     assert game.view(0)["collected_coin_ids"] == []
     assert game.view(0)["bonus"] == 0
-    game.send(0, collect(y=321), now=1.5)
-    game.tick(1.75)
-    game.tick(2.1)
+    game.send(0, collect(y=321), now=GO + 1.5)
+    game.tick(GO + 1.75)
+    game.tick(GO + 2.1)
     outcome = game.outcome()
     assert [
         driver["score"] for driver in outcome["driving_bots"]["drivers"].values()
@@ -412,18 +449,20 @@ def test_advice_is_causal_private_and_updated_on_the_archive_clock(
             },
         },
     )
-    game.tick(0)
+    game.tick(GO - 0.1)
+    assert not calls
+    game.tick(GO)
     if mode == "none":
-        game.tick(4.2)
+        game.tick(GO + 4.2)
         assert not calls
         assert "advice_target" not in game.view(0)
         assert "algorithmic_advice" not in game.outcome()
         assert game.outcome()["advice_mode"] == game.answer(0)["advice_mode"] == "none"
         return
     assert game.view(0)["advice_target"] is None
-    game.tick(4)
+    game.tick(GO + 4)
     assert len(calls) == 1
-    game.tick(4.2)  # Just over five minutes in the compressed weather timeline.
+    game.tick(GO + 4.2)  # Just over five minutes in the compressed weather timeline.
     views = [game.view(i) for i in range(2)]
     assert all(set(view["advice_target"]) == {"x", "y"} for view in views)
     assert (views[0]["advice_target"] == views[1]["advice_target"]) == (
@@ -437,7 +476,7 @@ def test_advice_is_causal_private_and_updated_on_the_archive_clock(
         "rho": 0.25,
         "alpha": 1.0 if mode == "individualistic" else 0.0,
     }
-    game.tick(8.4)
+    game.tick(GO + 8.4)
     assert game.view(0)["advice_target"] is None
 
 

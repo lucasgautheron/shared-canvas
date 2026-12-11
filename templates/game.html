@@ -157,7 +157,7 @@
   {% elif is_practice %}
   <p id="practice-status" class="canvas-help" role="status">Drive with the arrow keys or WASD. Watch the map for a landing zone.</p>
   {% elif not is_tutorial %}
-  <p class="canvas-help">Drive with the arrow keys or WASD. Watch the map for airplane sightings, potential landing zones, and airdrops.</p>
+  <p class="canvas-help">Drive with the arrow keys or WASD. Watch the map for airplane sightings, potential landing zones, and airdrops.{% if has_live_peers %} Speed limit: {{ params.canvas_config.speed_limit_mph }} mph.{% endif %}</p>
   {% endif %}
 </div>
 {% endmacro %}

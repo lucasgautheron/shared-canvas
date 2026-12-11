@@ -24,6 +24,7 @@
   var COIN_SOUND_DURATION_MS = 3981;
   var COIN_SOUND_URL = "/static/coin_fall.wav";
   var SESSION_START_SOUND_URL = "/static/starting-alarm.mp3";
+  var ROUND_COUNTDOWN_SOUND_URL = "/static/live-countdown.mp3";
   var TUTORIAL_ARROW_BOB_PERIOD_MS = 1600;
   var TUTORIAL_ARROW_BOB_WORLD_AMPLITUDE = 4;
   var TUTORIAL_CUE_BLINK_PERIOD_MS = 800;
@@ -231,6 +232,10 @@
       var practiceStage = 0;
       var practiceTimer = null;
       var roundDurationMs = cfg.trial_seconds * 1000;
+      var countdownSeconds = cfg.countdown_seconds || 0;
+      var countdownAudio = countdownSeconds ? new Audio(ROUND_COUNTDOWN_SOUND_URL) : null;
+      var startAudio = countdownSeconds ? new Audio(SESSION_START_SOUND_URL) : null;
+      if (countdownAudio) countdownAudio.preload = startAudio.preload = "auto";
       var adviceCompass = cfg.show_algorithmic_advice
         ? document.getElementById("advice-compass")
         : null;
@@ -314,6 +319,7 @@
       var coinFallAudio = null;
       var lastDrawAt = performance.now();
       var submitted = false;
+      var livePlaying = false;
       var gameStarted = isLobby || isTutorial || isPractice || isPreview;
       canvas.dataset.gameStarted = String(gameStarted);
       var renderer = null;
@@ -960,11 +966,39 @@
       }
 
       function playSessionStartSound() {
-        var audio = new Audio(SESSION_START_SOUND_URL);
+        var audio = startAudio || new Audio(SESSION_START_SOUND_URL);
         var playback = audio.play();
         if (playback && typeof playback.catch === "function") {
           playback.catch(function () {});
         }
+      }
+
+      function updateRoundStart(now) {
+        if (gameStarted || !livePlaying) return;
+        var time = transport.gameTime();
+        if (time == null) return;
+        if (time < -countdownSeconds) {
+          if (waitingOverlay.textContent !== "Get ready…") waitingOverlay.textContent = "Get ready…";
+          return;
+        }
+        if (countdownSeconds && time < 0) {
+          var label = String(Math.ceil(-time));
+          if (!waitingOverlay.classList.contains("round-countdown")) {
+            waitingOverlay.classList.add("round-countdown");
+            // Seek to the shared clock, including when rejoining mid-countdown.
+            countdownAudio.currentTime = countdownSeconds + time;
+            countdownAudio.play().catch(function () {});
+          }
+          if (waitingOverlay.textContent !== label) waitingOverlay.textContent = label;
+          return;
+        }
+        countdownAudio?.pause();
+        waitingOverlay.classList.remove("round-countdown");
+        gameStarted = true;
+        canvas.dataset.gameStarted = "true";
+        lastDrawAt = now;
+        updateWaitingOverlay();
+        if (!countdownSeconds || time < 0.5) playSessionStartSound();
       }
 
       function updateAdviceCompass() {
@@ -1000,14 +1034,9 @@
         collectedCoinIds = ids;
         sawView = true;
         applyPeerPoses(view.players);
-        if (!gameStarted && playing) {
-          gameStarted = true;
-          canvas.dataset.gameStarted = "true";
-          lastDrawAt = performance.now();
-          playSessionStartSound();
-        }
+        livePlaying = playing;
         if (ended) finish();
-        else updateWaitingOverlay(view.psynet?.ready);
+        else if (!playing) updateWaitingOverlay(view.psynet?.ready);
       }
 
       function applyPosition(player) {
@@ -1066,7 +1095,7 @@
         own.speed = clamp(own.speed, -maxSpeed * 0.35, maxSpeed);
         own.vx = Math.cos(own.heading) * own.speed;
         own.vy = Math.sin(own.heading) * own.speed;
-        var margin = Math.max(Number(cfg.player_radius || 12), 8);
+        var margin = isLobby ? Number(cfg.player_radius) : Math.max(Number(cfg.player_radius || 12), 8);
         var from = { x: own.x, y: own.y };
         var to = {
           x: clamp(own.x + own.vx * dt, margin, canvasSize - margin),
@@ -1655,7 +1684,7 @@
         var worldSize = canvasSize * WORLD_SCALE;
         scene = new THREE.Scene();
         scene.background = new THREE.Color(0x6f90b0);
-        scene.fog = new THREE.Fog(0x6f90b0, worldSize * 0.45, worldSize);
+        if (!isLobby) scene.fog = new THREE.Fog(0x6f90b0, worldSize * 0.45, worldSize);
 
         camera = new THREE.PerspectiveCamera(62, canvasWidth / canvasHeight, 0.5, worldSize * 1.2);
 
@@ -1678,7 +1707,7 @@
 
         var grid = new THREE.GridHelper(
           worldSize,
-          GRID_DIVISIONS,
+          isLobby ? canvasSize : GRID_DIVISIONS,
           0x7ea35f,
           0x5d8a45
         );
@@ -2289,6 +2318,7 @@
       }
 
       function tick(now) {
+        updateRoundStart(now);
         updateCountdown(now);
         if (!gameStarted) {
           updateSpeedGauge();
@@ -2339,6 +2369,7 @@
       }
 
       function stopLoops() {
+        countdownAudio?.pause();
         stopBonusAnimation();
         clearTimeout(practiceTimer);
         if (drawHandle != null) {
@@ -2353,7 +2384,7 @@
 
       function showFinishingOverlay() {
         if (!waitingOverlay) return;
-        waitingOverlay.classList.remove("hidden");
+        waitingOverlay.classList.remove("hidden", "round-countdown");
         waitingOverlay.textContent = isLobby
           ? "Matching you with other players..."
           : "Finishing...";

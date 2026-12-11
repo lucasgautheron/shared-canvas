@@ -74,6 +74,7 @@ export async function activate({ root, config, vars, psynet }) {
   canvas.chaser_tracks = canvas.experiment_condition === "social"
     ? (canvas.chaser_tracks ?? []).slice(0, canvas.storm_chaser_track_count)
     : [];
+  const startDelay = canvas.start_delay_seconds ?? 0;
   let renderer;
   live.onChange((view) => {
     if (!view) return;
@@ -85,7 +86,11 @@ export async function activate({ root, config, vars, psynet }) {
         initial_player: view.players[seat],
         initial_players: view.players,
       }, {
-        gameTime: () => live.gameTime(),
+        // The shared lead-in has negative time; zero is the first scored frame.
+        gameTime: () => {
+          const time = live.gameTime();
+          return time === null ? null : time - startDelay;
+        },
         send: (type, message) => live.playing ? live.send(type, message) : undefined,
       });
     }

@@ -46,6 +46,8 @@ CANVAS_SIZE = 640
 CANVAS_RENDER_WIDTH = 960
 CANVAS_RENDER_HEIGHT = 540
 TRIAL_SECONDS = 3 * 60
+LIVE_COUNTDOWN_SECONDS = 5
+LIVE_START_BUFFER_SECONDS = 2
 SESSION_TRIALS_PER_PARTICIPANT = 4
 SEND_INTERVAL_MS = 100
 DRAW_INTERVAL_MS = 25
@@ -55,7 +57,13 @@ DEFAULT_REPLAY_TRACK_COUNT = 16
 REPLAY_TRACK_COUNT = 0
 CHASER_TRACK_VISIBLE_MS = 30 * 60 * 1000
 LOBBY_PAGE_LABEL = "canvas_lobby"
-LOBBY_MAX_PLAYER_SPEED = 80
+LOBBY_CANVAS_SIZE = 10
+LOBBY_PLAYER_RADIUS = 0.5
+LOBBY_MAX_PLAYER_SPEED = 1.5
+ROUND_START_MESSAGE = (
+    "You will now be playing the game. "
+    f"Your car speed will be limited to {PLAYER_SPEED_LIMIT_MPH} mph."
+)
 TUTORIAL_PAGE_LABEL = "guided_driving_tutorial"
 TUTORIAL_MAX_PLAYER_SPEED = 1.5
 TUTORIAL_MOVEMENT_THRESHOLD = 1.5
@@ -139,13 +147,15 @@ def _pose(key, index, x, y):
 
 
 def lobby_spawn_for_participant(participant_id):
-    rng = random.Random(participant_id * 7919)
-    return _pose(
-        participant_id,
-        participant_id,
-        round(rng.uniform(80, CANVAS_SIZE - 80), 2),
-        round(rng.uniform(80, CANVAS_SIZE - 80), 2),
-    )
+    center = LOBBY_CANVAS_SIZE / 2
+    radius = LOBBY_CANVAS_SIZE / 5
+    # Spread arrivals without assigning the same slot to overlapping groups.
+    angle = participant_id * math.pi * (3 - math.sqrt(5))
+    x = round(center + radius * math.cos(angle), 2)
+    y = round(center + radius * math.sin(angle), 2)
+    pose = _pose(participant_id, participant_id, x, y)
+    pose["heading"] = math.atan2(center - y, center - x)
+    return pose
 
 
 def _initial_poses(players, world, participant_ids):
@@ -267,6 +277,8 @@ class CanvasGame(LiveGame):
     name = "airdrop_canvas"
     min_players = max_players = 1
     messages = (Position, Collect)
+    countdown_seconds = 0
+    start_delay_seconds = 0
     duration = TRIAL_SECONDS
     ready_timeout = 90
     away_timeout = 45
@@ -303,6 +315,9 @@ class CanvasGame(LiveGame):
         return state
 
     def tick(self, state, now):
+        now -= self.start_delay_seconds
+        if now < 0:
+            return
         if (advice := state.get("advice")) is not None:
             policy_advice.update_advice(advice, state["players"], state["session_label"], now)
         if (bots := state.get("driving_bots")) is not None:
@@ -435,6 +450,9 @@ class CanvasGame(LiveGame):
 
     def bot(self, view, player, now):
         # Exercise the native recorded-input path in PsyNet's parallel bots.
+        now -= self.start_delay_seconds
+        if now < 0:
+            return None
         pose = view["players"][str(player)]
         if pose["revision"] == 0:
             return Position(
@@ -453,6 +471,16 @@ class CanvasGame(LiveGame):
 class GroupCanvasGame(CanvasGame):
     name = "airdrop_canvas_pair"  # Keep the existing channel for multi-human rounds.
     min_players = max_players = 2
+    # PsyNet starts its shared clock when all pages connect and sync their clocks.
+    # Leave time for the first 3D frame before displaying the countdown.
+    countdown_seconds = LIVE_COUNTDOWN_SECONDS
+    start_delay_seconds = LIVE_START_BUFFER_SECONDS + countdown_seconds
+    duration = TRIAL_SECONDS + start_delay_seconds
+
+    def apply(self, state, player, message, now, sent):
+        if now < self.start_delay_seconds:
+            raise Reject("countdown_in_progress")
+        super().apply(state, player, message, now - self.start_delay_seconds, sent)
 
 
 class GameAssets:
@@ -494,10 +522,10 @@ class LobbyControl(GameAssets, Control):
             "experiment_condition": EXPERIMENT_CONDITION,
             "role": pose["label"],
             "participant_id": pose["participant_id"],
-            "canvas_size": CANVAS_SIZE,
+            "canvas_size": LOBBY_CANVAS_SIZE,
             "canvas_width": CANVAS_RENDER_WIDTH,
             "canvas_height": CANVAS_RENDER_HEIGHT,
-            "player_radius": PLAYER_RADIUS,
+            "player_radius": LOBBY_PLAYER_RADIUS,
             "initial_player": pose,
             "max_player_speed": LOBBY_MAX_PLAYER_SPEED,
             "trial_seconds": 180,
@@ -510,7 +538,7 @@ class LobbyControl(GameAssets, Control):
 def lobby_page(participant):
     return ModularPage(
         LOBBY_PAGE_LABEL,
-        "",
+        ROUND_START_MESSAGE if EXPERIMENT_CONDITION == "live" else "",
         LobbyControl(participant),
         save_answer=False,
         time_estimate=5,
@@ -522,9 +550,7 @@ def lobby_page(participant):
 def session_start_page():
     return InfoPage(
         tags.div(
-            tags.p(
-                f"You will now be playing the game. Your car speed will be limited to {PLAYER_SPEED_LIMIT_MPH}mph."
-            ),
+            tags.p(ROUND_START_MESSAGE),
             tags.p("Click Next when you are ready"),
         ),
         time_estimate=8,
@@ -562,6 +588,8 @@ class GameTrial(StaticTrial):
             "canvas_width": CANVAS_RENDER_WIDTH,
             "canvas_height": CANVAS_RENDER_HEIGHT,
             "trial_seconds": TRIAL_SECONDS,
+            "countdown_seconds": self.live_game_class.countdown_seconds,
+            "start_delay_seconds": self.live_game_class.start_delay_seconds,
             "send_interval_ms": SEND_INTERVAL_MS,
             "draw_interval_ms": DRAW_INTERVAL_MS,
             "player_radius": PLAYER_RADIUS,
@@ -587,33 +615,31 @@ class GameTrial(StaticTrial):
                 {"canvas_config": config}
             )
         )
-        return join(
-            session_start_page(),
-            PlayLiveGame(
-                group_type=GROUP_TYPE,
-                game_class=self.live_game_class,
-                settings={
-                    "world": world,
-                    "condition": EXPERIMENT_CONDITION,
-                    "participant_ids": participant_ids,
-                    "advice_mode": advice_mode,
-                    "bot_count": bot_count,
-                    "bot_algorithm": bot_algorithm,
-                },
-                page=LiveGamePage(
-                    "game",
-                    html,
-                    module="/static/js/game_page.js",
-                    css_links=GameAssets.get_css_links(),
-                    js_dependencies=GameAssets.get_js_dependencies(),
-                    page_config={"canvas_config": config},
-                    time_estimate=TRIAL_SECONDS + 5,
-                    waiting_status=None,
-                ),
-                max_wait_time=90,
-                absent_action="fail",
+        play = PlayLiveGame(
+            group_type=GROUP_TYPE,
+            game_class=self.live_game_class,
+            settings={
+                "world": world,
+                "condition": EXPERIMENT_CONDITION,
+                "participant_ids": participant_ids,
+                "advice_mode": advice_mode,
+                "bot_count": bot_count,
+                "bot_algorithm": bot_algorithm,
+            },
+            page=LiveGamePage(
+                "game",
+                html,
+                module="/static/js/game_page.js",
+                css_links=GameAssets.get_css_links(),
+                js_dependencies=GameAssets.get_js_dependencies(),
+                page_config={"canvas_config": config},
+                time_estimate=self.live_game_class.duration + 5,
+                waiting_status=None,
             ),
+            max_wait_time=90,
+            absent_action="fail",
         )
+        return play if EXPERIMENT_CONDITION == "live" else join(session_start_page(), play)
 
     def format_answer(self, raw_answer, **kwargs):
         if isinstance(raw_answer, dict):

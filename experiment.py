@@ -30,6 +30,7 @@ ADVICE_MODE = "individualistic"  # "none", "collective", or "individualistic"
 HUMAN_COUNT = None  # Live humans plus replay tracks; None keeps the mode default.
 BOT_COUNT = 0
 BOT_ALGORITHM = "individualistic"  # "collective" or "individualistic"
+ENABLE_TUTORIAL_AND_PRACTICE = True  # Disable only for previews; enable for data collection.
 policy_advice.validate_mode(ADVICE_MODE)
 driving_bots.validate_settings(BOT_COUNT, BOT_ALGORITHM, condition=EXPERIMENT_CONDITION)
 game.configure_experiment(EXPERIMENT_CONDITION, HUMAN_COUNT)
@@ -51,7 +52,12 @@ def _introduction_page() -> InfoPage:
         tags.p("Each airdrop you collect gives you $0.10.")
         tags.p("You will receive hints to help you locate incoming airdrops.")
         tags.p(condition_paragraph)
-        tags.p("Click Next to take the tutorial.")
+        if ENABLE_TUTORIAL_AND_PRACTICE:
+            tags.p("Click Next to take the tutorial.")
+        elif EXPERIMENT_CONDITION == "live":
+            tags.p("Click Next to join the waiting room.")
+        else:
+            tags.p("Click Next to continue.")
         tags.img(
             src="/static/game_screenshot.png",
             alt="The airdrop driving game with its bonus, timer, and map legend.",
@@ -100,9 +106,15 @@ class Exp(psynet.experiment.Experiment):
     timeline = Timeline(
         NoConsent(),
         _introduction_page(),
-        PageMaker(tutorial.tutorial_page, time_estimate=130),
-        _tutorial_finished_page(),
-        PageMaker(practice.practice_page, time_estimate=practice.PRACTICE_SECONDS),
+        *(
+            [
+                PageMaker(tutorial.tutorial_page, time_estimate=130),
+                _tutorial_finished_page(),
+                PageMaker(practice.practice_page, time_estimate=practice.PRACTICE_SECONDS),
+            ]
+            if ENABLE_TUTORIAL_AND_PRACTICE
+            else []
+        ),
         SimpleGrouper(
             id_=game.GROUPER_ID,
             group_type=game.GROUP_TYPE,
@@ -157,13 +169,18 @@ class Exp(psynet.experiment.Experiment):
     def test_check_bot(self, bot, **kwargs):
         super().test_check_bot(bot, **kwargs)
         participant = Participant.query.get(bot.id)
-        guided = participant.var.guided_driving_tutorial
-        assert guided["completed_tutorial"]
-        assert guided["completed_steps"] == tutorial.tutorial_steps(
-            show_algorithmic_advice=policy_advice.configured_mode(self.var) != "none",
-            show_autonomous_car=self.var.get("bot_count", 0) > 0,
-        )
-        assert participant.var.get(practice.PRACTICE_LABEL)["completed_practice"]
+        guided = participant.var.get("guided_driving_tutorial")
+        practice_answer = participant.var.get(practice.PRACTICE_LABEL)
+        if ENABLE_TUTORIAL_AND_PRACTICE:
+            assert guided["completed_tutorial"]
+            assert guided["completed_steps"] == tutorial.tutorial_steps(
+                show_algorithmic_advice=policy_advice.configured_mode(self.var) != "none",
+                show_autonomous_car=self.var.get("bot_count", 0) > 0,
+            )
+            assert practice_answer["completed_practice"]
+        else:
+            assert guided is None
+            assert practice_answer is None
         trials = game.GameTrial.query.filter_by(participant_id=bot.id).all()
         assert len(trials) == game.SESSION_TRIALS_PER_PARTICIPANT
         assert len({trial.answer["world_id"] for trial in trials}) == len(trials)
