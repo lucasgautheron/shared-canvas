@@ -29,7 +29,7 @@ from .analysis import bot_position  # noqa: F401 (register the table for PsyNet)
 from .hybrid_consent import hybrid_consent
 
 EXPERIMENT_CONDITION = "social"
-ADVICE_MODE = "individualistic"  # "none", "collective", or "individualistic"
+ADVICE_MODE = "none"  # "none", "collective", or "individualistic"
 HUMAN_COUNT = None  # Live humans plus replay tracks; None keeps the mode default.
 BOT_COUNT = 0
 BOT_ALGORITHM = "individualistic"  # "collective" or "individualistic"
