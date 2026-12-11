@@ -133,7 +133,9 @@ def test_reconnect_resumes_last_pose_and_timeout_does_not_restart_the_game(game)
     assert game.answer(0)["final_position"] == {"x": 101, "y": 102, "vx": -1, "vy": 0}
 
 
-def test_incomplete_round_records_only_earned_bonus(game):
+def test_incomplete_round_records_only_earned_bonus(monkeypatch):
+    monkeypatch.setattr(canvas.GroupCanvasGame, "min_players", 2)
+    game = group_game()
     assert not game.answer(0, TOO_FEW_READY)["completed_live_canvas"]
     assert game.answer(0, TOO_FEW_READY)["final_position"] is None
     game.send(0, collect(), now=GO + 1.5)
@@ -142,6 +144,14 @@ def test_incomplete_round_records_only_earned_bonus(game):
     assert game.is_over()
     assert game.end_reason() == PLAYERS_LEFT
     assert game.answer(0, PLAYERS_LEFT)["coin_bonus"] == 0.10
+
+
+def test_pair_can_finish_after_one_driver_leaves(game):
+    game.leave(1, now=GO + 2)
+    game.tick(GO + 2 + game.game.away_timeout + 0.01)
+    assert not game.is_over()
+    game.tick(GO + canvas.TRIAL_SECONDS)
+    assert game.end_reason() == FINISHED
     assert not game.answer(0, PLAYERS_LEFT)["completed_live_canvas"]
 
 
@@ -187,7 +197,7 @@ def driving_game(
     if humans is None:
         humans, _ = canvas.human_driver_counts(condition)
     return LocalGame(
-        canvas.GroupCanvasGame if humans > 1 else canvas.CanvasGame,
+        canvas.GroupCanvasGame if condition == "live" else canvas.CanvasGame,
         players=humans,
         start=start,
         settings={
@@ -280,9 +290,23 @@ def test_incompatible_human_group_sizes_are_rejected(condition, count):
         canvas.human_driver_counts(condition, count)
 
 
+@pytest.mark.parametrize("target", [2, 4, 6])
+def test_live_game_accepts_one_fewer_human_than_the_target(monkeypatch, target):
+    for setting in ("EXPERIMENT_CONDITION", "GROUP_SIZE", "MIN_GROUP_SIZE", "REPLAY_TRACK_COUNT"):
+        monkeypatch.setattr(canvas, setting, getattr(canvas, setting))
+    for setting in ("min_players", "max_players"):
+        monkeypatch.setattr(canvas.GroupCanvasGame, setting, getattr(canvas.GroupCanvasGame, setting))
+    canvas.configure_experiment("live", target)
+    assert canvas.GROUP_SIZE == canvas.GroupCanvasGame.max_players == target
+    assert canvas.MIN_GROUP_SIZE == canvas.GroupCanvasGame.min_players == target - 1
+    game = driving_game(condition="live", humans=target - 1, count=0)
+    assert len(game.outcome()["participant_ids"]) == target - 1
+    assert len(game.view(0)["players"]) == target - 1
+
+
 def test_three_humans_share_a_round_and_resume_with_bots(monkeypatch):
     monkeypatch.setattr(canvas.GroupCanvasGame, "min_players", 3)
-    monkeypatch.setattr(canvas.GroupCanvasGame, "max_players", 3)
+    monkeypatch.setattr(canvas.GroupCanvasGame, "max_players", 4)
     game = driving_game(condition="live", humans=3)
     assert len(game.outcome()["participant_ids"]) == 3
     before = game.view(0)["players"]

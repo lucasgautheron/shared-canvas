@@ -52,7 +52,9 @@ tracks. It does not include bots.
 - `social`: one live human. `HUMAN_COUNT` (1–17) includes that player,
   so `HUMAN_COUNT = 5` allows up to four replay tracks. Tracks appear
   only when their recordings are active.
-- `live`: `HUMAN_COUNT` sets the live seats (2–6, default 2); no replays.
+- `live`: `HUMAN_COUNT` sets the target number of live seats (2–6, default 2);
+  no replays. If the full group hasn't formed after 170 seconds, it can start
+  with one fewer driver. The lobby still times out at 180 seconds below that minimum.
 
 Leaving `HUMAN_COUNT = None` in social mode keeps the default limit of 16
 replay tracks. In live rounds, once every driver's game page is ready, a
@@ -152,6 +154,51 @@ The `game_time_ms` values in pose and collection messages count from Go.
 
 See [Scored-round GIFs](analysis/README.md) to replay every round in a database
 export over the policy simulations' geographic basemap.
+
+## Live Prolific deployment
+
+From the repository root, with the experiment `.venv` installed:
+
+```bash
+# Example launch size. Without --deploy, this only previews the configuration.
+python3 scripts/deploy_prolific.py --participants 8
+python3 scripts/deploy_prolific.py --participants 8 --deploy
+```
+
+The script stages `HEAD` (or `--ref`) in a temporary Git worktree, so use a commit
+that includes the hybrid consent and reCAPTCHA files. It sets live
+groups targeting four humans (minimum three), zero autonomous cars, and enables
+the tutorial and practice.
+It preserves the selected commit's advice mode. The production app defaults
+to `shared-canvas-prolific` on the registered SSH server
+`lucas-sync.cap-experiments.com`; use `--server` or `--app` to change those.
+It does not update the Hotair preview, provision a server, or include local
+exports or untracked files. The deploy step requires the usual Docker and
+SSH access, plus `prolific_api_token`, `prolific_workspace`, and `prolific_project`
+in your environment or `~/.dallingerconfig`. Run `--deploy` in a terminal:
+PsyNet asks you to confirm its development pin and the staged settings changes.
+Set `recaptcha_site_key` and `recaptcha_secret_key` in the same place, using
+a reCAPTCHA v3 key registered for the production hostname
+(`shared-canvas-prolific.lucas-sync.cap-experiments.com` by default).
+`recaptcha_min_score` is optional and defaults to `0.5`.
+
+Prolific applies both filters: **current country of residence = United States**
+and **first language = English**. The game requires a desktop or laptop.
+Set the number of places with `--participants` (a multiple of four). `--minutes`
+defaults to 20, rounded up from the live timeline's `psynet estimate` of 19 min
+32 sec. At the configured $12/hour this gives $4.00 in fixed base pay. Recheck
+the estimate if the timeline changes. `--screen-out-slots` caps paid unsuccessful
+exits and defaults to the number of places; their fixed payment is $0.25 plus
+any PsyNet top-up.
+Release participants together so they can form groups before the lobby times out.
+
+`--deploy` creates an **unpublished Prolific draft**. Before gameplay, Prolific
+participants see the MAIN Human–AI Hybrid consent from AI Delegation
+(Cornell IRB0149930), with this study's duration, base pay, and airdrop bonus.
+Declining ends the session. Accepting leads to the invisible reCAPTCHA check,
+before the game introduction. Generic and Hotair previews retain their existing
+flow. Review the draft, budget, and deployed flow before publishing on Prolific.
+Automatic recruitment top-ups are disabled.
 
 ## Hotair debug deployment
 

@@ -42,6 +42,7 @@ GROUP_TYPE = "game_group"
 GROUPER_ID = f"{GROUP_TYPE}_grouper"
 LIVE_GROUP_SIZE = 2
 GROUP_SIZE = 1
+MIN_GROUP_SIZE = 1
 CANVAS_SIZE = 640
 CANVAS_RENDER_WIDTH = 960
 CANVAS_RENDER_HEIGHT = 540
@@ -98,13 +99,15 @@ def human_driver_counts(
 
 
 def configure_experiment(condition: str, human_count: int | None = None) -> None:
-    """Set the fixed group size on both the timeline and the game runner."""
+    """Keep the matchmaking quorum and live-game player limits aligned."""
     group_size, replay_count = human_driver_counts(condition, human_count)
-    global EXPERIMENT_CONDITION, GROUP_SIZE, REPLAY_TRACK_COUNT
+    global EXPERIMENT_CONDITION, GROUP_SIZE, MIN_GROUP_SIZE, REPLAY_TRACK_COUNT
     EXPERIMENT_CONDITION = condition
     GROUP_SIZE = group_size
+    MIN_GROUP_SIZE = max(1, group_size - 1)
     REPLAY_TRACK_COUNT = replay_count
-    GroupCanvasGame.min_players = GroupCanvasGame.max_players = max(2, group_size)
+    GroupCanvasGame.min_players = MIN_GROUP_SIZE
+    GroupCanvasGame.max_players = max(2, group_size)
 
 
 def has_other_human_drivers():
@@ -470,7 +473,8 @@ class CanvasGame(LiveGame):
 
 class GroupCanvasGame(CanvasGame):
     name = "airdrop_canvas_pair"  # Keep the existing channel for multi-human rounds.
-    min_players = max_players = 2
+    min_players = LIVE_GROUP_SIZE - 1
+    max_players = LIVE_GROUP_SIZE
     # PsyNet starts its shared clock when all pages connect and sync their clocks.
     # Leave time for the first 3D frame before displaying the countdown.
     countdown_seconds = LIVE_COUNTDOWN_SECONDS
@@ -580,7 +584,9 @@ class GameTrial(StaticTrial):
         )
         config = {
             "experiment_condition": EXPERIMENT_CONDITION,
-            "show_other_drivers": has_other_human_drivers() or bot_count > 0,
+            "show_other_drivers": (
+                len(participant_ids) > 1 or REPLAY_TRACK_COUNT > 0 or bot_count > 0
+            ),
             "show_algorithmic_advice": advice_mode != "none",
             "world_id": world["world_id"],
             "world_url": self.assets["world"].url,

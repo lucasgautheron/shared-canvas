@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory
 from typing import ClassVar
 
 import psynet.experiment
+from dallinger.config import get_config
 from dallinger.experiment import experiment_route
 from dominate import tags
 from flask import abort, request
@@ -23,8 +24,9 @@ from psynet.trial.static import StaticTrialMaker
 from pydantic import ValidationError
 from sqlalchemy.orm.exc import NoResultFound
 
-from . import driving_bots, exit_survey, game, lobby, policy_advice, practice, tutorial
+from . import driving_bots, exit_survey, game, lobby, policy_advice, practice, recaptcha, tutorial
 from .analysis import bot_position  # noqa: F401 (register the table for PsyNet)
+from .hybrid_consent import hybrid_consent
 
 EXPERIMENT_CONDITION = "social"
 ADVICE_MODE = "individualistic"  # "none", "collective", or "individualistic"
@@ -32,6 +34,8 @@ HUMAN_COUNT = None  # Live humans plus replay tracks; None keeps the mode defaul
 BOT_COUNT = 0
 BOT_ALGORITHM = "individualistic"  # "collective" or "individualistic"
 ENABLE_TUTORIAL_AND_PRACTICE = True  # Disable only for previews; enable for data collection.
+ENABLE_HYBRID_CONSENT = False  # Enabled by the Prolific deployment script.
+ENABLE_RECAPTCHA = False  # Enabled by the Prolific deployment script.
 policy_advice.validate_mode(ADVICE_MODE)
 driving_bots.validate_settings(BOT_COUNT, BOT_ALGORITHM, condition=EXPERIMENT_CONDITION)
 game.configure_experiment(EXPERIMENT_CONDITION, HUMAN_COUNT)
@@ -104,8 +108,22 @@ class Exp(psynet.experiment.Experiment):
         "hard_max_experiment_payment_email_sent": False,
     }
 
+    lobby_grouper = SimpleGrouper(
+        id_=game.GROUPER_ID,
+        group_type=game.GROUP_TYPE,
+        initial_group_size=game.GROUP_SIZE,
+        batch_size=game.GROUP_SIZE,
+        waiting_logic=PageMaker(game.lobby_page, time_estimate=5),
+        expected_wait=5,
+        max_wait_time=180,
+        quorum=game.MIN_GROUP_SIZE,
+        start_short_after=170 if EXPERIMENT_CONDITION == "live" else None,
+        below_quorum="fail",
+    )
+
     timeline = Timeline(
-        NoConsent(),
+        hybrid_consent(game.COIN_BONUS) if ENABLE_HYBRID_CONSENT else NoConsent(),
+        *([recaptcha.recaptcha_page()] if ENABLE_RECAPTCHA else []),
         _introduction_page(),
         *(
             [
@@ -116,17 +134,7 @@ class Exp(psynet.experiment.Experiment):
             if ENABLE_TUTORIAL_AND_PRACTICE
             else []
         ),
-        SimpleGrouper(
-            id_=game.GROUPER_ID,
-            group_type=game.GROUP_TYPE,
-            initial_group_size=game.GROUP_SIZE,
-            batch_size=game.GROUP_SIZE,
-            waiting_logic=PageMaker(game.lobby_page, time_estimate=5),
-            expected_wait=5,
-            max_wait_time=180,
-            quorum=game.GROUP_SIZE,
-            below_quorum="fail",
-        ),
+        lobby_grouper,
         StaticTrialMaker(
             id_="game_worlds",
             trial_class=(
@@ -146,6 +154,11 @@ class Exp(psynet.experiment.Experiment):
 
     test_n_bots = game.GROUP_SIZE * ((4 + game.GROUP_SIZE - 1) // game.GROUP_SIZE)
     test_mode = "parallel"
+
+    @classmethod
+    def extra_parameters(cls):
+        super().extra_parameters()
+        recaptcha.register_parameters(get_config())
 
     @experiment_route("/lobby/presence", methods=["POST"])
     @classmethod
@@ -193,7 +206,7 @@ class Exp(psynet.experiment.Experiment):
             assert answer["participant_id"] == bot.id
             assert answer["world_id"] == trial.definition["world_id"]
             assert answer["final_position"] is not None
-            assert len(record.participant_ids) == game.GROUP_SIZE
+            assert game.MIN_GROUP_SIZE <= len(record.participant_ids) <= game.GROUP_SIZE
             assert record.record_complete
             assert record.answer == answer
             assert trial.score == answer["collection_count"]
