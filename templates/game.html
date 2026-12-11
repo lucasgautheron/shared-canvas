@@ -55,7 +55,8 @@
       {% if is_tutorial %}
       <span class="countdown-value">—</span>
       {% else %}
-      <time id="game-time-left" class="countdown-value" datetime="PT{{ params.canvas_config.trial_seconds }}S">{% if is_practice %}00:30{% else %}05:00{% endif %}</time>
+      {% set duration = params.canvas_config.trial_seconds %}
+      <time id="game-time-left" class="countdown-value" datetime="PT{{ duration }}S">{{ "%02d:%02d" | format(duration // 60, duration % 60) }}</time>
       {% endif %}
     </div>
     <div class="game-legend">

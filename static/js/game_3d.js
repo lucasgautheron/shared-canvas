@@ -13,7 +13,7 @@
   var WORLD_SCALE = 48;
   var GRID_DIVISIONS = 640;
   var MAX_MAP_STORMS = 1200;
-  var MAP_SIGHTING_SIZE = 10;
+  var MAP_SIGHTING_SIZE = 5;
   var OVERVIEW_HEIGHT_RATIO = 0.54;
   var MAP_FOLLOW_MARGIN_RATIO = 0.3;
   var REWARD_CYLINDER_HEIGHT = 84;
@@ -2268,8 +2268,8 @@
         overviewCtx.restore();
         overviewCtx.save();
         overviewCtx.filter = "none";
-        drawMapZones(t, now);
         drawMapPotential(t, now);
+        drawMapZones(t, now);
         overviewCtx.restore();
         drawMapPlayers(now, focusStep, observing);
         overviewCtx.save();

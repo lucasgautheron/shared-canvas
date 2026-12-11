@@ -23,7 +23,7 @@ from psynet.trial.static import StaticTrialMaker
 from pydantic import ValidationError
 from sqlalchemy.orm.exc import NoResultFound
 
-from . import driving_bots, game, lobby, policy_advice, practice, tutorial
+from . import driving_bots, exit_survey, game, lobby, policy_advice, practice, tutorial
 
 EXPERIMENT_CONDITION = "social"
 ADVICE_MODE = "individualistic"  # "none", "collective", or "individualistic"
@@ -126,6 +126,9 @@ class Exp(psynet.experiment.Experiment):
             sync_group_type=game.GROUP_TYPE,
             check_performance_at_end=False,
         ),
+        PageMaker(
+            exit_survey.exit_survey_page, time_estimate=exit_survey.EXIT_SURVEY_SECONDS
+        ),
     )
 
     test_n_bots = game.GROUP_SIZE * ((4 + game.GROUP_SIZE - 1) // game.GROUP_SIZE)
@@ -180,6 +183,12 @@ class Exp(psynet.experiment.Experiment):
         assert participant.performance_reward == sum(
             trial.performance_reward for trial in trials
         )
+        survey = participant.var.get(exit_survey.EXIT_SURVEY_LABEL)
+        assert survey["strategy"]
+        if policy_advice.configured_mode(self.var) != "none":
+            assert 1 <= survey["advice_usefulness"] <= 5
+        else:
+            assert "advice_usefulness" not in survey
 
     def test_check_bots(self, bots):
         super().test_check_bots(bots)
