@@ -291,17 +291,17 @@ def test_incompatible_human_group_sizes_are_rejected(condition, count):
 
 
 @pytest.mark.parametrize("target", [2, 4, 6])
-def test_live_game_accepts_one_fewer_human_than_the_target(monkeypatch, target):
-    for setting in ("EXPERIMENT_CONDITION", "GROUP_SIZE", "MIN_GROUP_SIZE", "REPLAY_TRACK_COUNT"):
+def test_live_game_accepts_any_group_size_up_to_the_target(monkeypatch, target):
+    for setting in ("EXPERIMENT_CONDITION", "GROUP_SIZE", "REPLAY_TRACK_COUNT"):
         monkeypatch.setattr(canvas, setting, getattr(canvas, setting))
-    for setting in ("min_players", "max_players"):
-        monkeypatch.setattr(canvas.GroupCanvasGame, setting, getattr(canvas.GroupCanvasGame, setting))
+    monkeypatch.setattr(canvas.GroupCanvasGame, "max_players", canvas.GroupCanvasGame.max_players)
     canvas.configure_experiment("live", target)
     assert canvas.GROUP_SIZE == canvas.GroupCanvasGame.max_players == target
-    assert canvas.MIN_GROUP_SIZE == canvas.GroupCanvasGame.min_players == target - 1
-    game = driving_game(condition="live", humans=target - 1, count=0)
-    assert len(game.outcome()["participant_ids"]) == target - 1
-    assert len(game.view(0)["players"]) == target - 1
+    assert canvas.MIN_GROUP_SIZE == canvas.GroupCanvasGame.min_players == 1
+    for size in range(1, target + 1):
+        game = driving_game(condition="live", humans=size, count=0)
+        assert len(game.outcome()["participant_ids"]) == size
+        assert len(game.view(0)["players"]) == size
 
 
 def test_three_humans_share_a_round_and_resume_with_bots(monkeypatch):

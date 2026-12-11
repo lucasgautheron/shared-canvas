@@ -101,12 +101,10 @@ def human_driver_counts(
 def configure_experiment(condition: str, human_count: int | None = None) -> None:
     """Keep the matchmaking quorum and live-game player limits aligned."""
     group_size, replay_count = human_driver_counts(condition, human_count)
-    global EXPERIMENT_CONDITION, GROUP_SIZE, MIN_GROUP_SIZE, REPLAY_TRACK_COUNT
+    global EXPERIMENT_CONDITION, GROUP_SIZE, REPLAY_TRACK_COUNT
     EXPERIMENT_CONDITION = condition
     GROUP_SIZE = group_size
-    MIN_GROUP_SIZE = max(1, group_size - 1)
     REPLAY_TRACK_COUNT = replay_count
-    GroupCanvasGame.min_players = MIN_GROUP_SIZE
     GroupCanvasGame.max_players = max(2, group_size)
 
 
@@ -473,7 +471,7 @@ class CanvasGame(LiveGame):
 
 class GroupCanvasGame(CanvasGame):
     name = "airdrop_canvas_pair"  # Keep the existing channel for multi-human rounds.
-    min_players = LIVE_GROUP_SIZE - 1
+    min_players = MIN_GROUP_SIZE
     max_players = LIVE_GROUP_SIZE
     # PsyNet starts its shared clock when all pages connect and sync their clocks.
     # Leave time for the first 3D frame before displaying the countdown.

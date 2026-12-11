@@ -115,7 +115,7 @@ class Exp(psynet.experiment.Experiment):
         batch_size=game.GROUP_SIZE,
         waiting_logic=PageMaker(game.lobby_page, time_estimate=5),
         expected_wait=5,
-        max_wait_time=180,
+        max_wait_time=240,
         quorum=game.MIN_GROUP_SIZE,
         start_short_after=170 if EXPERIMENT_CONDITION == "live" else None,
         below_quorum="fail",

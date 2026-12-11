@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage Shared Canvas for live Prolific recruitment; never publish the study."""
+"""Deploy Shared Canvas to Prolific. Publication requires an explicit flag."""
 
 import argparse
 import configparser
@@ -17,6 +17,8 @@ ROOT = Path(__file__).resolve().parents[1]
 GROUP_SIZE = 4
 DEFAULT_MINUTES = 20  # psynet estimate: 19 min 32 sec for the live Prolific timeline.
 SERVER = "lucas-sync.cap-experiments.com"
+PROLIFIC_WORKSPACE = "6933385e4f0b654aaeb3e1cb"  # Cornell
+PROLIFIC_PROJECT = "69aef5259eda5606599e6989"  # Lucas, in Cornell
 GAME_SETTINGS = {
     "EXPERIMENT_CONDITION": "live",
     "HUMAN_COUNT": GROUP_SIZE,
@@ -33,8 +35,8 @@ FILTERS = [
 USER_CONFIG_KEYS = {
     "aws_access_key_id", "aws_secret_access_key", "aws_region", "aws_session_token",
     "contact_email_on_error", "dallinger_email_address", "dashboard_user",
-    "dashboard_password", "server_pem", "prolific_api_token", "prolific_project",
-    "prolific_workspace", "recaptcha_site_key", "recaptcha_secret_key", "recaptcha_min_score",
+    "dashboard_password", "server_pem", "prolific_api_token",
+    "recaptcha_site_key", "recaptcha_secret_key", "recaptcha_min_score",
 }
 
 
@@ -50,10 +52,16 @@ def parse_args(argv=None):
         help="Cap on paid unsuccessful exits (default: same as --participants)",
     )
     parser.add_argument("--server", default=SERVER, help="Registered Dallinger SSH server")
-    parser.add_argument("--app", default="shared-canvas-prolific", help="Name for the new SSH app")
+    parser.add_argument(
+        "--app", default="lucas-airdrops-1",
+        help="SSH app and Prolific internal name, in the form lucas-airdrops-N (default: %(default)s)",
+    )
     parser.add_argument("--ref", default="HEAD", help="Git commit, branch, or tag to stage")
     parser.add_argument("--deploy", action="store_true", help="Deploy and create an unpublished draft")
+    parser.add_argument("--publish", action="store_true", help="Publish the study during --deploy")
     args = parser.parse_args(argv)
+    if args.publish and not args.deploy:
+        parser.error("--publish requires --deploy")
     if args.participants < GROUP_SIZE or args.participants % GROUP_SIZE:
         parser.error(f"--participants must be a positive multiple of {GROUP_SIZE}")
     if args.minutes <= 12:
@@ -62,8 +70,8 @@ def parse_args(argv=None):
         args.screen_out_slots = args.participants
     if args.screen_out_slots <= 0:
         parser.error("--screen-out-slots must be positive")
-    if not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", args.app):
-        parser.error("--app must be a lowercase DNS label")
+    if len(args.app) > 63 or not re.fullmatch(r"lucas-airdrops-[1-9][0-9]*", args.app):
+        parser.error("--app must be a DNS label of the form lucas-airdrops-N (N = 1, 2, ...)")
     return args
 
 
@@ -105,18 +113,21 @@ def stage_study(source, args):
     # Round up to cents so the advertised rate is never below the configured wage.
     cents = int((base_payment * 100).to_integral_value(rounding=ROUND_CEILING))
     request = {
+        "internal_name": args.app,
         "filters": FILTERS,
         "device_compatibility": ["desktop"],
         "reward": cents,  # Dallinger otherwise truncates float(base_payment) * 100.
     }
     config["Config"].update({
-        "title": f"Shared Canvas: multiplayer airdrop game (about {args.minutes} minutes)",
-        "description": "Use a computer to drive around a 3D map and collect airdrops",
+        "title": f"Car-driving game (about {args.minutes} minutes)",
+        "description": "Drive a car around a 3D map to collect airdrops",
         "recruiter": "prolific",
         "initial_recruitment_size": str(args.participants),
     })
     config["Prolific"].update({
-        "publish_experiment": "false",
+        "prolific_workspace": PROLIFIC_WORKSPACE,
+        "prolific_project": PROLIFIC_PROJECT,
+        "publish_experiment": "true" if args.publish else "false",
         "auto_recruit": "false",
         "base_payment": f"{Decimal(cents) / 100:.2f}",
         "prolific_estimated_completion_minutes": str(args.minutes),
@@ -144,8 +155,7 @@ def deploy_environment(home, config):
     }
     env = os.environ.copy()
     for key in (
-        "prolific_api_token", "prolific_project", "prolific_workspace",
-        "recaptcha_site_key", "recaptcha_secret_key",
+        "prolific_api_token", "recaptcha_site_key", "recaptcha_secret_key",
     ):
         token_alias = env.get("PROLIFIC_RESEARCHER_API_TOKEN") if key == "prolific_api_token" else None
         if not (env.get(key) or token_alias or values.get(key)):
@@ -184,13 +194,16 @@ def main(argv=None):
             config = stage_study(source, args)
             settings = config["Prolific"]
             print(f"Source: {commit}")
-            print(f"Live groups target {GROUP_SIZE} players (minimum {GROUP_SIZE - 1}); "
+            print(f"Live groups target {GROUP_SIZE} players; "
                   "no bots; tutorial and practice enabled.")
             print("Consent: Cornell Human–AI Hybrid MAIN form, followed by reCAPTCHA v3.")
+            print("Prolific destination: Cornell / Lucas.")
+            print(f"Prolific internal study name: {args.app}")
             print("Eligibility: currently resides in the United States AND first language is English.")
             print(f"{args.participants} places, {args.minutes} minutes, ${settings['base_payment']} base pay.")
             print(f"Up to {args.screen_out_slots} unsuccessful exits at $0.25 each, plus any top-ups.")
-            print(f"Unpublished draft; automatic recruitment top-ups disabled.\n{shlex.join(command)}", flush=True)
+            visibility = "Publish on launch" if args.publish else "Unpublished draft"
+            print(f"{visibility}; automatic recruitment top-ups disabled.\n{shlex.join(command)}", flush=True)
             if args.deploy:
                 subprocess.run(command, cwd=source, env=deploy_environment(root / "home", config), check=True)
             else:

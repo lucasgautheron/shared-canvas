@@ -32,6 +32,21 @@ def test_recruitment_requires_whole_groups(count):
     assert exc.value.code == 2
 
 
+def test_publish_requires_deploy(capsys):
+    with pytest.raises(SystemExit) as exc:
+        deploy.parse_args(["--participants", "8", "--publish"])
+    assert exc.value.code == 2
+    assert "--publish requires --deploy" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("app", ["pilot", "lucas-airdrops-0", "lucas-airdrops-01"])
+def test_app_names_require_a_positive_study_number(app, capsys):
+    with pytest.raises(SystemExit) as exc:
+        deploy.parse_args(["--participants", "4", "--app", app])
+    assert exc.value.code == 2
+    assert "--app must be a DNS label of the form lucas-airdrops-N" in capsys.readouterr().err
+
+
 def test_missing_consent_ref_cannot_deploy(tmp_path):
     with pytest.raises(ValueError, match=r"missing hybrid_consent\.py"):
         deploy.stage_study(tmp_path, deploy.parse_args(["--participants", "8"]))
@@ -45,12 +60,16 @@ def test_dry_run_does_not_invoke_psynet(monkeypatch, capsys):
     monkeypatch.setattr(deploy, "deploy_environment", unexpected_deployment)
     deploy.main(["--participants", "8"])
     output = capsys.readouterr().out
+    assert "Prolific destination: Cornell / Lucas." in output
+    assert "Prolific internal study name: lucas-airdrops-1" in output
+    assert "--app lucas-airdrops-1" in output
     assert "20 minutes, $4.00 base pay" in output
     assert "no Prolific study created" in output
 
 
 @pytest.mark.usefixtures("snapshot_with_pending_files")
-def test_staged_settings_reach_native_prolific_draft(tmp_path, monkeypatch):
+@pytest.mark.parametrize("publish", [False, True])
+def test_staged_settings_reach_native_prolific(tmp_path, monkeypatch, publish):
     original = tmp_path / "original-home"
     original.mkdir()
     (original / ".dallingerconfig").write_text(
@@ -66,7 +85,12 @@ def test_staged_settings_reach_native_prolific_draft(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(original))
     monkeypatch.setenv("publish_experiment", "true")
     monkeypatch.setenv("prolific_recruitment_config", '{"filters": []}')
-    args = deploy.parse_args(["--participants", "8", "--minutes", "23"])
+    monkeypatch.setenv("prolific_workspace", "wrong-workspace")
+    monkeypatch.setenv("prolific_project", "wrong-project")
+    args = deploy.parse_args([
+        "--participants", "8", "--minutes", "23", "--app", "lucas-airdrops-2",
+        *(["--deploy", "--publish"] if publish else []),
+    ])
     source = tmp_path / "experiment"
     with deploy.snapshot(source, "HEAD"):
         config = deploy.stage_study(source, args)
@@ -74,14 +98,17 @@ def test_staged_settings_reach_native_prolific_draft(tmp_path, monkeypatch):
         assert not (source / ".dallingerconfig").exists()
         assert set(p.name for p in (source / "data").iterdir()) == {".gitignore"}
         subprocess.run(
-            [sys.executable, "-c", NATIVE_DRAFT_CHECK],
+            [sys.executable, "-c", NATIVE_STUDY_CHECK, str(int(publish))],
             cwd=source, env=env, check=True,
         )
 
 
-NATIVE_DRAFT_CHECK = """
+NATIVE_STUDY_CHECK = """
+import sys
 import uuid
+from datetime import datetime, timezone
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from dallinger.config import get_config
 from dallinger.experiment import load
@@ -128,8 +155,14 @@ assert exp.variables_initial_values["experiment_condition"] == "live"
 assert exp.variables_initial_values["group_size"] == 4
 grouper = exp.lobby_grouper
 assert grouper.initial_group_size == grouper.batch_size == GroupCanvasGame.max_players == 4
-assert grouper.quorum == grouper.start_short_with == GroupCanvasGame.min_players == 3
-assert 0 < grouper.start_short_after < grouper.max_wait_time
+assert grouper.quorum == grouper.start_short_with == GroupCanvasGame.min_players == 1
+assert (grouper.start_short_after, grouper.max_wait_time) == (170, 240)
+with patch("psynet.sync._arrival_time", return_value=datetime.fromtimestamp(100, timezone.utc)):
+    with patch("psynet.sync.time.time", return_value=269):
+        assert grouper.ready_to_group([object()] * 4)
+        assert not grouper.ready_to_group([object()])
+    with patch("psynet.sync.time.time", return_value=270):
+        assert all(grouper.ready_to_group([object()] * count) for count in (1, 2, 3))
 assert exp.variables_initial_values["bot_count"] == 0
 assert ENABLE_TUTORIAL_AND_PRACTICE is True
 assert config.get("auto_recruit") is False
@@ -141,11 +174,23 @@ config.set("mode", "live")
 
 requests = []
 service = ProlificService("fake-for-test", "v1", "test")
-service._translate_workspace = lambda workspace: "workspace-id"
-service._translate_project_name = lambda workspace, project: "project-id"
+
+def resolve_workspace(workspace):
+    assert workspace == "6933385e4f0b654aaeb3e1cb"
+    return workspace
+
+def resolve_project(workspace, project):
+    assert workspace == "6933385e4f0b654aaeb3e1cb"
+    assert project == "69aef5259eda5606599e6989"
+    return project
+
+service._translate_workspace = resolve_workspace
+service._translate_project_name = resolve_project
 
 def record_request(**request):
     requests.append(request)
+    if request["endpoint"].endswith("/transition/"):
+        return {"id": "test-draft", "external_study_url": study_url, "status": "ACTIVE"}
     return {"id": "test-draft", "external_study_url": request["json"]["external_study_url"]}
 
 service._req = record_request
@@ -153,16 +198,28 @@ recruiter = ProlificRecruiter.__new__(ProlificRecruiter)
 recruiter.config = config
 recruiter.study_domain = "experiment.example"
 recruiter.ad_url = "https://experiment.example/ad?recruiter=prolific"
+study_url = recruiter.ad_url
 recruiter.prolificservice = service
 study_ids = {}
 recruiter.store = SimpleNamespace(get=study_ids.get, set=study_ids.__setitem__)
 recruiter.open_recruitment(config.get("initial_recruitment_size"))
 assert recruiter.current_study_id == "test-draft"
-assert len(requests) == 1, requests
+publish = bool(int(sys.argv[1]))
+assert len(requests) == (2 if publish else 1), requests
+if publish:
+    assert requests[1] == {
+        "method": "POST",
+        "endpoint": "/studies/test-draft/transition/",
+        "json": {"action": "PUBLISH"},
+    }
 request = requests[0]
 assert (request["method"], request["endpoint"]) == ("POST", "/studies/")
 payload = request["json"]
 assert payload["status"] == "UNPUBLISHED"
+assert payload["internal_name"] == "lucas-airdrops-2"
+assert payload["name"] == "Car-driving game (about 23 minutes)"
+assert payload["description"] == "Drive a car around a 3D map to collect airdrops"
+assert payload["project"] == "69aef5259eda5606599e6989"
 assert payload["is_custom_screening"] is False
 assert payload["filters"] == [
     {"filter_id": "current-country-of-residence", "selected_values": ["1"]},

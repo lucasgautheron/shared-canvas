@@ -53,8 +53,8 @@ tracks. It does not include bots.
   so `HUMAN_COUNT = 5` allows up to four replay tracks. Tracks appear
   only when their recordings are active.
 - `live`: `HUMAN_COUNT` sets the target number of live seats (2–6, default 2);
-  no replays. If the full group hasn't formed after 170 seconds, it can start
-  with one fewer driver. The lobby still times out at 180 seconds below that minimum.
+  no replays. If the full group hasn't formed after 170 seconds, it starts
+  with whoever is waiting, even one driver. The lobby timeout remains 240 seconds.
 
 Leaving `HUMAN_COUNT = None` in social mode keeps the default limit of 16
 replay tracks. In live rounds, once every driver's game page is ready, a
@@ -166,20 +166,21 @@ python3 scripts/deploy_prolific.py --participants 8 --deploy
 ```
 
 The script stages `HEAD` (or `--ref`) in a temporary Git worktree, so use a commit
-that includes the hybrid consent and reCAPTCHA files. It sets live
-groups targeting four humans (minimum three), zero autonomous cars, and enables
-the tutorial and practice.
+that includes the hybrid consent and reCAPTCHA files. It sets live groups
+targeting four humans (minimum one after 170 seconds), zero autonomous cars,
+and enables the tutorial and practice.
 It preserves the selected commit's advice mode. The production app defaults
-to `shared-canvas-prolific` on the registered SSH server
-`lucas-sync.cap-experiments.com`; use `--server` or `--app` to change those.
+to `lucas-airdrops-1` on the registered SSH server `lucas-sync.cap-experiments.com`.
+Use `--server` to select a different server.
 It does not update the Hotair preview, provision a server, or include local
-exports or untracked files. The deploy step requires the usual Docker and
-SSH access, plus `prolific_api_token`, `prolific_workspace`, and `prolific_project`
-in your environment or `~/.dallingerconfig`. Run `--deploy` in a terminal:
+exports or untracked files. The script always uses the **Lucas** project in the
+**Cornell** Prolific workspace. The deploy step requires the usual Docker and SSH
+access, plus a `prolific_api_token` with access to that project in your environment
+or `~/.dallingerconfig`. Run `--deploy` in a terminal:
 PsyNet asks you to confirm its development pin and the staged settings changes.
 Set `recaptcha_site_key` and `recaptcha_secret_key` in the same place, using
 a reCAPTCHA v3 key registered for the production hostname
-(`shared-canvas-prolific.lucas-sync.cap-experiments.com` by default).
+(`lucas-airdrops-1.lucas-sync.cap-experiments.com` by default).
 `recaptcha_min_score` is optional and defaults to `0.5`.
 
 Prolific applies both filters: **current country of residence = United States**
@@ -192,7 +193,13 @@ exits and defaults to the number of places; their fixed payment is $0.25 plus
 any PsyNet top-up.
 Release participants together so they can form groups before the lobby times out.
 
-`--deploy` creates an **unpublished Prolific draft**. Before gameplay, Prolific
+`--deploy` creates an **unpublished Prolific draft** by default. Add `--publish`
+to open paid recruitment immediately. The Prolific internal study name matches
+`--app`. For the next study, use `--app lucas-airdrops-2`, then increment the
+number for each subsequent study. The participant link for study 2 uses
+`lucas-airdrops-2.lucas-sync.cap-experiments.com` on the default server.
+The public listing describes a driving game where participants collect airdrops.
+Before gameplay, Prolific
 participants see the MAIN Human–AI Hybrid consent from AI Delegation
 (Cornell IRB0149930), with this study's duration, base pay, and airdrop bonus.
 Declining ends the session. Accepting leads to the invisible reCAPTCHA check,
