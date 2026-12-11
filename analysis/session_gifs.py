@@ -106,6 +106,27 @@ def load_export(path):
     return sessions, definitions, events
 
 
+def load_bot_positions(export, sessions):
+    database = database_dir(export)
+    positions = defaultdict(list)
+    if (database / "bot_position.csv").is_file():
+        for row in rows(database, "bot_position"):
+            session = row["session_id"]
+            if session in sessions:
+                positions[session].append(
+                    (
+                        row["world_id"],
+                        float(row["session_time"]),
+                        float(row["started_at"]),
+                        float(row["duration"]),
+                        row["driver_id"],
+                        float(row["x"]),
+                        float(row["y"]),
+                    )
+                )
+    return positions
+
+
 @dataclass
 class Track:
     times: list
@@ -133,7 +154,7 @@ class Track:
         )
 
 
-def reconstruct(session, world, events):
+def reconstruct(session, world, events, bot_positions=()):
     """Translate native event times to the scored clock (zero at Go)."""
     snapshots = []
     messages = defaultdict(list)
@@ -208,10 +229,6 @@ def reconstruct(session, world, events):
             bot_samples[f"Bot {index}"].append(
                 (max(0, game_time(time)), (pose["x"], pose["y"]))
             )
-    tracks.update(
-        {key: Track.from_samples(samples, 6000) for key, samples in bot_samples.items()}
-    )
-
     ledgers = outcome.get("collections")
     if ledgers is None:
         ledgers = [list(ledger.values()) for ledger in state.get("collections", [])]
@@ -232,6 +249,20 @@ def reconstruct(session, world, events):
         duration * 1000
         if session["end_reason"] == "finished"
         else min(duration * 1000, max(0, elapsed))
+    )
+    for world_id, time, start, native_duration, driver, x, y in bot_positions:
+        if world_id != world["world_id"] or (
+            started_at is not None
+            and not math.isclose(start, started_at, rel_tol=0, abs_tol=1e-6)
+        ):
+            continue
+        # A view's time is on the native session clock, including the live
+        # countdown. Convert with its own clock metadata for uncheckpointed views.
+        t = (time - start - max(0, native_duration - duration)) * 1000
+        if 0 <= t <= end_ms:
+            bot_samples[f"Bot {driver.removeprefix('driver:')}"].append((t, (x, y)))
+    tracks.update(
+        {key: Track.from_samples(samples, 6000) for key, samples in bot_samples.items()}
     )
     return tracks, collections, end_ms
 
@@ -495,7 +526,8 @@ def main():
     output = args.output or HERE / "gifs" / default_name
     try:
         sessions, definitions, events = load_export(export)
-    except (OSError, ValueError) as error:
+        recorded = load_bot_positions(export, sessions)
+    except (OSError, ValueError, KeyError) as error:
         parser.exit(1, f"{error}\n")
     if not sessions:
         parser.exit(1, f"No Shared Canvas scored sessions in {export}\n")
@@ -504,7 +536,7 @@ def main():
         try:
             world = definitions[session_id]
             tracks, collections, end_ms = reconstruct(
-                session, world, events[session_id]
+                session, world, events[session_id], recorded.get(session_id, ())
             )
             filename = output / f"round-{int(session_id):04d}.gif"
             render(

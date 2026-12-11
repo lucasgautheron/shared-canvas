@@ -24,6 +24,7 @@ from pydantic import ValidationError
 from sqlalchemy.orm.exc import NoResultFound
 
 from . import driving_bots, exit_survey, game, lobby, policy_advice, practice, tutorial
+from .analysis import bot_position  # noqa: F401 (register the table for PsyNet)
 
 EXPERIMENT_CONDITION = "social"
 ADVICE_MODE = "individualistic"  # "none", "collective", or "individualistic"

@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from analysis.session_gifs import load_export, map_view, reconstruct
+from analysis.session_gifs import load_bot_positions, load_export, map_view, reconstruct
 
 
 @pytest.mark.parametrize("lead_in", [0, 5, 7])
@@ -17,7 +17,7 @@ def test_replay_alignment_and_export_joins(tmp_path, lead_in):
             writer.writeheader()
             writer.writerows(records)
 
-    world = {"trial_seconds": 180}
+    world = {"trial_seconds": 180, "world_id": "session-test"}
     started_at = 2
     go = started_at + lead_in
     state = {
@@ -87,6 +87,7 @@ def test_replay_alignment_and_export_joins(tmp_path, lead_in):
 
     sessions, worlds, events = load_export(tmp_path)
     assert list(sessions) == ["9"]
+    assert not load_bot_positions(tmp_path, sessions)
     tracks, collections, end_ms = reconstruct(sessions["9"], worlds["9"], events["9"])
     assert tracks["P1"].at(500) == (45, 80)
     assert tracks["P1"].at(1500) == (50, 80)
@@ -94,6 +95,30 @@ def test_replay_alignment_and_export_joins(tmp_path, lead_in):
     assert tracks["Bot 1"].at(0) == (14, 63)
     assert collections["P1"] == [1200]
     assert end_ms == 2000
+
+    samples = [
+        ("session-other", go + 0.25, started_at, 180 + lead_in, "driver:1", 99, 99),
+        ("session-test", go + 0.25, started_at + 1, 180 + lead_in, "driver:1", 99, 99),
+        ("session-test", go - 0.25, started_at, 180 + lead_in, "driver:1", 99, 99),
+        ("session-test", go + 0.5, started_at, 180 + lead_in, "driver:1", 25, 30),
+        ("session-test", go + 0.75, started_at, 180 + lead_in, "driver:1", 28, 35),
+        ("session-test", go + 2.25, started_at, 180 + lead_in, "driver:1", 99, 99),
+    ]
+    fields = ("world_id", "session_time", "started_at", "duration", "driver_id", "x", "y")
+    write(
+        "bot_position",
+        [
+            {"session_id": session, **dict(zip(fields, sample))}
+            for session in ("9", "10")
+            for sample in samples
+        ],
+    )
+    recorded = load_bot_positions(tmp_path, sessions)
+    assert list(recorded) == ["9"]
+    tracks, _, _ = reconstruct(sessions["9"], worlds["9"], events["9"], recorded["9"])
+    assert tracks["Bot 1"].times == [0, 500, 750]
+    assert tracks["Bot 1"].at(0) == (14, 63)  # Round start still comes from checkpoint.
+    assert tracks["Bot 1"].at(500) == (25, 30)
 
 
 def test_policy_basemap_projects_alongside_game_coordinates():
