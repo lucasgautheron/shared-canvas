@@ -147,6 +147,11 @@ pay a second bonus.
 acceptance or rejection status, accepted `airdrop_collected` moments and
 checkpoints to the game. Count awards from the outcome or the accepted
 moments, not from all attempts. The pre-match lobby's poses are not exported.
+In live rounds, the native session clock includes the "Get ready" pause and countdown.
+The `game_time_ms` values in pose and collection messages count from Go.
+
+See [Scored-round GIFs](analysis/README.md) to replay every round in a database
+export over the policy simulations' geographic basemap.
 
 ## Hotair debug deployment
 
