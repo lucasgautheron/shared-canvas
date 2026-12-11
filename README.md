@@ -5,6 +5,14 @@ Dallinger's real-time engine. Three.js still handles driving, lake collisions
 and rendering; the runner controls round time and accepts or rejects awards.
 Multi-human sessions keep a driveable lobby with ephemeral peer presence.
 
+After the guided tutorial, each driver gets a separate, unscored 30-second
+practice round before matchmaking. The practice reuses the 3D driving view
+and overview map. At 4 seconds a possible landing zone appears 60° to the
+right of the driver's current heading. At 11 seconds a separate likely landing
+zone appears in red farther along that same bearing, and at 19 seconds an
+airdrop appears inside it. The practice collection is
+recorded separately and never changes the bonus.
+
 ## Repository layout
 
 - `experiment.py` defines the PsyNet experiment.

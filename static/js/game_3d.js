@@ -208,6 +208,7 @@
     start: function startGame3D(cfg, transport) {
       var isLobby = cfg.mode === "lobby";
       var isTutorial = cfg.mode === "tutorial";
+      var isPractice = cfg.mode === "practice";
       var isPreview = cfg.mode === "preview";
       var experimentCondition = String(cfg.experiment_condition || "live");
       var usesReplayCars = !isLobby && !isTutorial && experimentCondition === "social";
@@ -224,6 +225,12 @@
       var zoomLabel = document.getElementById("zoom-label");
       var bonusPill = document.querySelector(".bonus-pill");
       var gameTimeLeft = document.getElementById("game-time-left");
+      var practiceStatus = isPractice ? document.getElementById("practice-status") : null;
+      var practiceCollected = isPractice ? document.getElementById("practice-collected") : null;
+      var practiceWeather = cfg.practice_weather;
+      var practiceStage = 0;
+      var practiceTimer = null;
+      var roundDurationMs = cfg.trial_seconds * 1000;
       var adviceCompass = cfg.show_algorithmic_advice
         ? document.getElementById("advice-compass")
         : null;
@@ -239,7 +246,7 @@
       var pxPerMile = Number((cfg.projection || {}).px_per_mile || 1);
       var viewportMiles = zoomSlider
         ? Number(zoomSlider.value || 750)
-        : (isTutorial ? 81.25 : 750);
+        : (isPractice ? 110 : (isTutorial ? 81.25 : 750));
       var initialPlayers = cfg.initial_players || {};
       var players = {};
       var replayPlayers = {};
@@ -266,7 +273,7 @@
         root.matchMedia &&
         root.matchMedia("(prefers-reduced-motion: reduce)").matches
       );
-      var previewStartedAt = performance.now() - Number(cfg.visualization_game_ms || 0);
+      var localStartedAt = performance.now() - Number(cfg.visualization_game_ms || 0);
       var collectedCoinIds = [];
       var pendingCollectionIds = new Map();
       var sawView = false;
@@ -307,7 +314,7 @@
       var coinFallAudio = null;
       var lastDrawAt = performance.now();
       var submitted = false;
-      var gameStarted = isLobby || isTutorial || isPreview;
+      var gameStarted = isLobby || isTutorial || isPractice || isPreview;
       canvas.dataset.gameStarted = String(gameStarted);
       var renderer = null;
       var scene = null;
@@ -660,8 +667,83 @@
       }
 
       function gameTime(now) {
-        var elapsed = isPreview ? now - previewStartedAt : (transport?.gameTime?.() ?? 0) * 1000;
-        return Math.min(cfg.trial_seconds * 1000, Math.max(0, elapsed));
+        var elapsed = isPreview || isPractice
+          ? now - localStartedAt
+          : (transport?.gameTime?.() ?? 0) * 1000;
+        return Math.min(roundDurationMs, Math.max(0, elapsed));
+      }
+
+      function placePracticeWeather() {
+        var angle = own.heading + practiceWeather.bearing_degrees * Math.PI / 180;
+        var dx = Math.cos(angle);
+        var dy = Math.sin(angle);
+        var half = practiceWeather.zone_half_width;
+        var severeX = own.x + dx * practiceWeather.distance;
+        var severeY = own.y + dy * practiceWeather.distance;
+        // More than one zone width ahead on the same bearing leaves a visible gap.
+        var tornadoX = severeX + dx * 2.25 * half;
+        var tornadoY = severeY + dy * 2.25 * half;
+        function polygonAt(x, y) {
+          return [[-half, -half], [half, -half], [half, half], [-half, half]]
+            .map(function ([along, across]) {
+              return [x + along * dx - across * dy, y + along * dy + across * dx];
+            });
+        }
+        warnings.push(
+          {
+            event: "Severe Thunderstorm Warning",
+            eff_ms: practiceWeather.landing_zone_ms,
+            exp_ms: roundDurationMs,
+            polygons: [polygonAt(severeX, severeY)],
+          },
+          {
+            event: "Tornado Warning",
+            eff_ms: practiceWeather.tornado_warning_ms,
+            exp_ms: roundDurationMs,
+            polygons: [polygonAt(tornadoX, tornadoY)],
+          }
+        );
+        rewardEvents.push({
+          id: "practice-airdrop",
+          x: tornadoX,
+          y: tornadoY,
+          radius: practiceWeather.reward_radius,
+          start_ms: practiceWeather.tornado_ms,
+          end_ms: roundDurationMs,
+        });
+        addWeatherMeshes(warnings, rewardEvents);
+      }
+
+      function updatePractice(t) {
+        if (practiceStage === 0 && t >= practiceWeather.landing_zone_ms) {
+          placePracticeWeather();
+          practiceStage = 1;
+          practiceStatus.textContent = "A possible landing zone appeared in yellow.";
+        }
+        if (practiceStage === 1 && t >= practiceWeather.tornado_warning_ms) {
+          practiceStage = 2;
+          practiceStatus.textContent = "A likely landing zone appeared in red, beyond the yellow zone.";
+        }
+        if (practiceStage === 2 && t >= practiceWeather.tornado_ms) {
+          practiceStage = 3;
+          practiceStatus.textContent = "An airdrop appeared in the red zone. Drive into the purple cylinder to collect it.";
+        }
+        var reward = rewardEvents[0];
+        if (practiceStage !== 3 || collectedCoinIds.length ||
+            distanceToRewardEvent(reward) > reward.radius) return;
+        collectedCoinIds.push(reward.id);
+        practiceCollected.textContent = "$" + Number(cfg.coin_bonus ?? 0.10).toFixed(2);
+        practiceStatus.textContent = "Airdrop collected!";
+        playCoinFallSound();
+      }
+
+      function finishPractice() {
+        if (submitted) return;
+        finish();
+        cfg.onPracticeComplete({
+          completed_practice: true,
+          collected_airdrop: collectedCoinIds.length > 0,
+        });
       }
 
       function updateCountdown(now) {
@@ -1267,9 +1349,7 @@
             own.y - tutorialLastMovementPosition.y
           );
           tutorialLastMovementPosition = { x: own.x, y: own.y };
-          var movementPracticeElapsed =
-            tutorial.elapsed(now) -
-            Number(tutorialCfg.intro_duration_ms || 5000);
+          var movementPracticeElapsed = tutorial.playElapsed(now);
           if (
             movementPracticeElapsed >=
               Number(tutorialCfg.movement_min_duration_ms || 5000) &&
@@ -1612,19 +1692,7 @@
             scene.add(createLakeMesh(lake));
           });
           canvas.dataset.lakeObstacleCount = String(lakeObstacles.length);
-          rewardEvents.forEach(function (event) {
-            var mesh = createRewardMesh(event);
-            rewardMeshes.push(mesh);
-            scene.add(mesh);
-          });
-          warnings.forEach(function (zone) {
-            (zone.polygons || []).forEach(function (polygon) {
-              if (polygon.length < 3) return;
-              var mesh = createZoneMesh(zone, polygon);
-              zoneMeshes.push(mesh);
-              scene.add(mesh);
-            });
-          });
+          addWeatherMeshes(warnings, rewardEvents);
         }
         if (isTutorial) {
           tutorialArrow = new THREE.ArrowHelper(
@@ -1643,13 +1711,32 @@
         layoutRenderer();
       }
 
+      function addWeatherMeshes(zones, rewards) {
+        rewards.forEach(function (event) {
+          var mesh = createRewardMesh(event);
+          rewardMeshes.push(mesh);
+          scene.add(mesh);
+        });
+        zones.forEach(function (zone) {
+          (zone.polygons || []).forEach(function (polygon) {
+            if (polygon.length < 3) return;
+            var mesh = createZoneMesh(zone, polygon);
+            zoneMeshes.push(mesh);
+            scene.add(mesh);
+          });
+        });
+      }
+
+      function shouldShowReward(id) {
+        return isPractice || !collectedCoinIds.includes(String(id));
+      }
+
       function updateRewards(t) {
         rewardMeshes.forEach(function (mesh) {
           var event = mesh.userData;
-          var eventId = String(event.id);
           var active = Number(event.start_ms) <= t && Number(event.end_ms) >= t;
           if (isTutorial) active = currentTutorialStep() === "airdrop";
-          mesh.visible = active && collectedCoinIds.indexOf(eventId) < 0;
+          mesh.visible = active && shouldShowReward(event.id);
         });
       }
 
@@ -1893,7 +1980,7 @@
         var scale = mapScreenScale();
         rewardEvents.forEach(function (event) {
           if (Number(event.start_ms) > t || Number(event.end_ms) < t) return;
-          if (collectedCoinIds.indexOf(String(event.id)) >= 0) return;
+          if (!shouldShowReward(event.id)) return;
           var screen = worldToMap(event.x, event.y);
           var radius = Math.max(1, Number(event.radius || cfg.coin_radius) * scale);
           if (!isOnMap(
@@ -2215,6 +2302,12 @@
         if (!isLobby) {
           if (isTutorial) {
             updateTutorial(now);
+          } else if (isPractice) {
+            if (t >= roundDurationMs) {
+              finishPractice();
+              return;
+            }
+            updatePractice(t);
           } else {
             checkRewardCollections(t, now);
             updateReplayPlayers(t, now);
@@ -2247,6 +2340,7 @@
 
       function stopLoops() {
         stopBonusAnimation();
+        clearTimeout(practiceTimer);
         if (drawHandle != null) {
           window.cancelAnimationFrame(drawHandle);
           drawHandle = null;
@@ -2321,13 +2415,13 @@
         if (!overviewCanvas) return false;
         var min = zoomSlider
           ? Number(zoomSlider.min)
-          : (isTutorial ? 20 : 200);
+          : (isTutorial || isPractice ? 20 : 200);
         var max = zoomSlider
           ? Number(zoomSlider.max)
           : 1500;
         var step = zoomSlider
           ? Number(zoomSlider.step) || 1
-          : (isTutorial ? 5 : 25);
+          : (isTutorial || isPractice ? 5 : 25);
         viewportMiles = clamp(
           viewportMiles + direction * step,
           min,
@@ -2421,6 +2515,10 @@
 
       var drawHandle = null;
       var sendInterval = null;
+      if (isPractice) {
+        localStartedAt = lastDrawAt = performance.now();
+        practiceTimer = setTimeout(finishPractice, roundDurationMs);
+      }
       function loop() {
         tick(performance.now());
         if (!submitted || isTutorial) drawHandle = window.requestAnimationFrame(loop);

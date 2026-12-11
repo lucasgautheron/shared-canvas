@@ -14,11 +14,22 @@ tutorial = importlib.import_module(f"{ROOT.name}.tutorial")
 def test_advice_practice_is_optional_and_last(condition):
     baseline = tutorial.tutorial_steps(condition, show_algorithmic_advice=False)
     assert baseline[-1] == (
-        "landing_zone_high" if condition == "asocial" else "other_car"
+        "airplane_sighting" if condition == "asocial" else "other_car"
     )
     assert tutorial.tutorial_steps(condition, show_algorithmic_advice=True) == [
         *baseline,
         "advice",
+    ]
+
+
+def test_tutorial_teaches_landing_zones_before_sightings():
+    assert tutorial.tutorial_steps("asocial", show_algorithmic_advice=False) == [
+        "movement",
+        "overview_map",
+        "airdrop",
+        "landing_zone_medium",
+        "landing_zone_high",
+        "airplane_sighting",
     ]
 
 

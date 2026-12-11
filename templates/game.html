@@ -1,16 +1,17 @@
 {% macro game_control(params) %}
 {% set is_lobby = params.canvas_config.mode == "lobby" %}
 {% set is_tutorial = params.canvas_config.mode == "tutorial" %}
+{% set is_practice = params.canvas_config.mode == "practice" %}
 {% set has_live_peers = params.canvas_config.experiment_condition == "live" %}
 {% set unrevealed = " tutorial-unrevealed" if is_tutorial else "" %}
 <div class="canvas-shell{% if is_tutorial %} tutorial-shell{% endif %}">
   {% if is_tutorial %}
   <section id="tutorial-panel" class="tutorial-panel" aria-live="polite">
     <div class="tutorial-heading">
-      <h2 id="tutorial-title">Learn to move your car</h2>
+      <h2 id="tutorial-title">Driving controls</h2>
       <div id="tutorial-progress" class="tutorial-progress">Step 1 of {{ params.canvas_config.tutorial.steps | length }}</div>
     </div>
-    <p id="tutorial-instruction">Follow the 3D arrow and move away from your starting point using your keyboard.</p>
+    <p id="tutorial-description">&nbsp;</p>
     <div id="tutorial-drive-keys" class="tutorial-drive-keys" role="group" aria-label="Up or W moves forward, left or A steers left, down or S reverses, and right or D steers right">
       <div class="key-pad" aria-hidden="true">
         <span class="key-legend key-legend-forward">Forward</span>
@@ -37,34 +38,30 @@
   </section>
   {% endif %}
   {% if not is_lobby %}
-  <section id="game-status-bar" class="game-status-bar" aria-label="Bonus and map legend">
+  <section id="game-status-bar" class="game-status-bar" aria-label="{% if is_practice %}Practice and map legend{% else %}Bonus and map legend{% endif %}">
+    {% if is_practice %}
+    <div class="bonus-pill">
+      <span class="bonus-label">Practice bonus</span>
+      <output id="practice-collected" class="bonus-value">$0.00</output>
+    </div>
+    {% else %}
     <div id="bonus-display" class="bonus-pill{{ unrevealed }}">
       <span class="bonus-label">Bonus</span>
       <span class="bonus-value">$<span id="coin-bonus">0.00</span></span>
     </div>
+    {% endif %}
     <div id="game-countdown" class="game-countdown{{ unrevealed }}">
       <span class="countdown-label">Time left</span>
       {% if is_tutorial %}
       <span class="countdown-value">—</span>
       {% else %}
-      <time id="game-time-left" class="countdown-value" datetime="PT{{ params.canvas_config.trial_seconds }}S">05:00</time>
+      <time id="game-time-left" class="countdown-value" datetime="PT{{ params.canvas_config.trial_seconds }}S">{% if is_practice %}00:30{% else %}05:00{% endif %}</time>
       {% endif %}
     </div>
     <div class="game-legend">
       <div id="airdrop-legend" class="legend-group airdrop-legend{{ unrevealed }}">
         <span class="legend-airdrop" aria-hidden="true"></span>
         <span class="legend-title">Airdrop</span>
-      </div>
-      <div id="sighting-legend" class="legend-group sighting-legend{{ unrevealed }}">
-        <div class="legend-symbols sighting-symbols">
-          {% for strength in range(1, 6) %}
-          <span class="legend-item">
-            <span class="legend-square sighting-strength-{{ strength }}" aria-hidden="true"></span>
-            {% if strength == 1 %}<span>Low</span>{% elif strength == 5 %}<span>High</span>{% endif %}
-          </span>
-          {% endfor %}
-        </div>
-        <span class="legend-title">Airplane sightings</span>
       </div>
       <div id="landing-zone-legend" class="legend-group landing-zone-legend{{ unrevealed }}">
         <div class="legend-symbols">
@@ -78,6 +75,17 @@
           </span>
         </div>
         <span class="legend-title">Landing zones</span>
+      </div>
+      <div id="sighting-legend" class="legend-group sighting-legend{{ unrevealed }}">
+        <div class="legend-symbols sighting-symbols">
+          {% for strength in range(1, 6) %}
+          <span class="legend-item">
+            <span class="legend-square sighting-strength-{{ strength }}" aria-hidden="true"></span>
+            {% if strength == 1 %}<span>Low</span>{% elif strength == 5 %}<span>High</span>{% endif %}
+          </span>
+          {% endfor %}
+        </div>
+        <span class="legend-title">Airplane sightings</span>
       </div>
       <div id="participant-legend" class="legend-group participant-legend{{ unrevealed }}">
         <div class="legend-symbols">
@@ -102,7 +110,7 @@
   </section>
   {% endif %}
   <div class="canvas-stage">
-    <canvas id="game-canvas" width="{{ params.canvas_config.canvas_width }}" height="{{ params.canvas_config.canvas_height }}" tabindex="0" aria-label="{% if is_lobby %}3D waiting room{% elif is_tutorial %}3D driving tutorial{% else %}3D airdrop driving area{% endif %}"></canvas>
+    <canvas id="game-canvas" width="{{ params.canvas_config.canvas_width }}" height="{{ params.canvas_config.canvas_height }}" tabindex="0" aria-label="{% if is_lobby %}3D waiting room{% elif is_tutorial %}3D driving tutorial{% elif is_practice %}3D solo practice{% else %}3D airdrop driving area{% endif %}"></canvas>
     {% if not is_lobby and params.canvas_config.show_algorithmic_advice %}
     <div id="advice-compass" class="advice-compass" hidden>
       <svg id="advice-arrow" viewBox="0 0 96 96" aria-hidden="true">
@@ -128,7 +136,10 @@
       <output id="speed-gauge-value" class="speed-gauge-value">0 mph</output>
     </div>
     {% if is_tutorial %}
-    <div id="tutorial-timer" class="tutorial-timer">Read: 5 s</div>
+    <div class="tutorial-cues">
+      <div role="status"><p id="tutorial-action" class="tutorial-action" hidden></p></div>
+      <div id="tutorial-timer" class="tutorial-timer">{{ (params.canvas_config.tutorial.reading_duration_ms | default(10000) / 1000) | int }}s</div>
+    </div>
     {% endif %}
     {% if not is_lobby %}
     <canvas id="overview-map" class="{% if is_tutorial %}tutorial-hidden{% endif %}" width="540" height="540" aria-label="Airdrop search overview"></canvas>
@@ -138,10 +149,12 @@
     </div>
     <div id="overview-label" class="overview-label{% if is_tutorial %} tutorial-hidden{% endif %}">Map</div>
     {% endif %}
-    <div id="waiting-overlay" class="waiting-overlay{% if is_lobby %} lobby-overlay{% elif is_tutorial %} hidden{% endif %}">{% if has_live_peers %}Waiting for other participants...{% else %}Starting your airdrop session...{% endif %}</div>
+    <div id="waiting-overlay" class="waiting-overlay{% if is_lobby %} lobby-overlay{% elif is_tutorial or is_practice %} hidden{% endif %}">{% if has_live_peers %}Waiting for other participants...{% else %}Starting your airdrop session...{% endif %}</div>
   </div>
   {% if is_lobby %}
   <p class="canvas-help">Drive with the arrow keys or WASD while you wait.</p>
+  {% elif is_practice %}
+  <p id="practice-status" class="canvas-help" role="status">Drive with the arrow keys or WASD. Watch the map for a landing zone.</p>
   {% elif not is_tutorial %}
   <p class="canvas-help">Drive with the arrow keys or WASD. Watch the map for airplane sightings, potential landing zones, and airdrops.</p>
   {% endif %}

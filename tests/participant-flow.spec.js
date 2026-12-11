@@ -11,6 +11,7 @@ const humanCount = Number(process.env.SHARED_CANVAS_E2E_HUMAN_COUNT ??
 const liveSeats = condition === "live" ? humanCount : 1;
 const replayCount = condition === "social" ? humanCount - 1 : 0;
 const viewport = { width: 1280, height: 720 };
+const tutorialReadTimeout = 15_000;
 
 async function assertPageLayout(page, label, selectors = ["#tutorial-panel", "#game-canvas"]) {
   await page.mouse.move(0, 0).catch(() => {});
@@ -65,6 +66,7 @@ async function driveTutorial(page, expectedCondition) {
   const canvas = page.locator("#game-canvas");
   const overview = page.locator("#overview-map");
   const timer = page.locator("#tutorial-timer");
+  const action = page.locator("#tutorial-action");
   const statusBar = page.locator("#game-status-bar");
   const speedGauge = page.locator("#speed-gauge");
   const bonusDisplay = page.locator("#bonus-display");
@@ -99,14 +101,23 @@ async function driveTutorial(page, expectedCondition) {
   await expect(adviceCompass).toBeHidden();
   const initialSlots = await toolbarSlots();
   expect(initialSlots.every(([, , width, height]) => width > 0 && height > 0)).toBe(true);
+  const [landingSlot, sightingSlot] = await Promise.all([
+    landingZoneLegend.evaluate(slot => slot.getBoundingClientRect().right),
+    sightingLegend.evaluate(slot => slot.getBoundingClientRect().left),
+  ]);
+  expect(landingSlot).toBeLessThanOrEqual(sightingSlot);
   await expect(canvas).toHaveAttribute("data-tutorial-arrow-visible", "true");
   await expect(canvas).toHaveAttribute("data-tutorial-frozen", "true");
-  await expect(timer).toContainText("Read:");
+  await expect(timer).toHaveText(/^\d+s$/);
+  await expect(action).toBeHidden();
 
   await canvas.click();
   await expect(canvas).toHaveAttribute("data-tutorial-frozen", "false", {
-    timeout: 12_000,
+    timeout: tutorialReadTimeout,
   });
+  await expect(action).toBeVisible();
+  await expect(action).toContainText("drive away from your starting point");
+  await expect(panel).not.toContainText("drive away from your starting point");
   await page.keyboard.down("ArrowUp");
   await expect.poll(async () =>
     Number(await speedGauge.getAttribute("aria-valuenow"))
@@ -116,6 +127,7 @@ async function driveTutorial(page, expectedCondition) {
   });
   await page.keyboard.up("ArrowUp");
   await expect(canvas).toHaveAttribute("data-tutorial-frozen", "true");
+  await expect(action).toBeHidden();
   await expect(canvas).toHaveAttribute("data-tutorial-focus", "overview_map");
   await expect(overview).toBeVisible();
   await expect(gameCountdown).toBeHidden();
@@ -123,7 +135,7 @@ async function driveTutorial(page, expectedCondition) {
   await expect(otherDriversLegend).toBeHidden();
 
   await expect(canvas).toHaveAttribute("data-tutorial-frozen", "false", {
-    timeout: 12_000,
+    timeout: tutorialReadTimeout,
   });
   await expect(panel).toHaveAttribute("data-step", "airdrop", {
     timeout: 6_000,
@@ -132,40 +144,28 @@ async function driveTutorial(page, expectedCondition) {
   await expect(bonusDisplay).toBeVisible();
   await expect(airdropLegend).toBeVisible();
   await expect(sightingLegend).toBeHidden();
+  await expect(landingZoneLegend).toBeHidden();
   await expect(overview).toHaveAttribute("data-active-airdrop-pulse-count", "1");
   await expect(overview).toHaveAttribute("data-tutorial-arrow-count", "1");
   await expect(canvas).toHaveAttribute("data-tutorial-frozen", "false", {
-    timeout: 12_000,
+    timeout: tutorialReadTimeout,
   });
   await page.keyboard.down("ArrowUp");
-  await expect(panel).toHaveAttribute("data-step", "airplane_sighting", {
+  await expect(panel).toHaveAttribute("data-step", "landing_zone_medium", {
     timeout: 15_000,
   });
   await page.keyboard.up("ArrowUp");
   await expect(page.locator("#coin-bonus")).toHaveText("0.10", {
     timeout: 6_000,
   });
-  await expect(sightingLegend).toBeVisible();
-  await expect(landingZoneLegend).toBeHidden();
-  await expect(overview).toHaveAttribute("data-tutorial-arrow-count", "1");
-  await expect(sightingLegend.locator(".legend-square:visible")).toHaveCount(5);
-  await expect(canvas).toHaveAttribute("data-tutorial-frozen", "false", {
-    timeout: 12_000,
-  });
-  await page.keyboard.down("ArrowUp");
-
-  await expect(panel).toHaveAttribute("data-step", "landing_zone_medium", {
-    timeout: 15_000,
-  });
-  await page.keyboard.up("ArrowUp");
   await expect(landingZoneLegend).toBeVisible();
   await expect(highZoneLegend).toBeHidden();
-  await expect(sightingLegend).toBeVisible();
+  await expect(sightingLegend).toBeHidden();
   expect(await toolbarSlots()).toEqual(initialSlots);
   await expect(overview).toHaveAttribute("data-tutorial-arrow-count", "1");
   await expect(canvas).toHaveAttribute("data-visible-zone-mesh-count", "1");
   await expect(canvas).toHaveAttribute("data-tutorial-frozen", "false", {
-    timeout: 12_000,
+    timeout: tutorialReadTimeout,
   });
   await page.keyboard.down("ArrowUp");
 
@@ -174,10 +174,26 @@ async function driveTutorial(page, expectedCondition) {
   });
   await page.keyboard.up("ArrowUp");
   await expect(highZoneLegend).toBeVisible();
+  await expect(sightingLegend).toBeHidden();
   await expect(gameCountdown).toBeHidden();
   expect(await toolbarSlots()).toEqual(initialSlots);
   await expect(overview).toHaveAttribute("data-tutorial-arrow-count", "1");
   await expect(canvas).toHaveAttribute("data-visible-zone-mesh-count", "1");
+  await expect(canvas).toHaveAttribute("data-tutorial-frozen", "false", {
+    timeout: tutorialReadTimeout,
+  });
+  await driveForward(page, () =>
+    expect(panel).toHaveAttribute("data-step", "airplane_sighting", {
+      timeout: 15_000,
+    })
+  );
+  await expect(sightingLegend).toBeVisible();
+  await expect(landingZoneLegend).toBeVisible();
+  await expect(highZoneLegend).toBeVisible();
+  await expect(gameCountdown).toBeHidden();
+  expect(await toolbarSlots()).toEqual(initialSlots);
+  await expect(overview).toHaveAttribute("data-tutorial-arrow-count", "1");
+  await expect(sightingLegend.locator(".legend-square:visible")).toHaveCount(5);
 
   const condition = await panel.getAttribute("data-condition");
   const demoSteps = [];
@@ -192,10 +208,10 @@ async function driveTutorial(page, expectedCondition) {
       response.url().includes("/response") &&
       response.request().method() === "POST" &&
       response.status() === 200,
-    { timeout: 90_000 }
+    { timeout: 110_000 }
   );
   await expect(canvas).toHaveAttribute("data-tutorial-frozen", "false", {
-    timeout: 12_000,
+    timeout: tutorialReadTimeout,
   });
   if (!demoSteps.length && !adviceEnabled) {
     await expect(gameCountdown).toBeVisible();
@@ -205,9 +221,9 @@ async function driveTutorial(page, expectedCondition) {
       expect(panel).toHaveAttribute("data-step", demoSteps[0], { timeout: 15_000 })
     );
     for (const [index, step] of demoSteps.entries()) {
-      await expect(panel).toHaveAttribute("data-step", step, { timeout: 20_000 });
+      await expect(panel).toHaveAttribute("data-step", step, { timeout: 25_000 });
       if (step === "autonomous_car") {
-        await expect(panel.getByRole("heading", { name: "Watch for autonomous cars" })).toBeVisible();
+        await expect(panel.getByRole("heading", { name: "Autonomous cars" })).toBeVisible();
         await expect(panel).toContainText("White cars with a roof camera drive on their own.");
       }
       await expect(otherDriversLegend).toBeVisible();
@@ -229,31 +245,67 @@ async function driveTutorial(page, expectedCondition) {
   }
 
   if (adviceEnabled) {
-    await expect(panel).toHaveAttribute("data-step", "advice", { timeout: 20_000 });
+    await expect(panel).toHaveAttribute("data-step", "advice", { timeout: 25_000 });
     await expect(adviceCompass).toBeVisible();
     await expect(canvas).toHaveAttribute("data-tutorial-demo-car-visible", "false");
     await expect(canvas).toHaveAttribute("data-tutorial-arrow-visible", "false");
     await expect(gameCountdown).toBeHidden();
     await expect(canvas).toHaveAttribute("data-tutorial-frozen", "false", {
-      timeout: 12_000,
+      timeout: tutorialReadTimeout,
     });
     await expect(panel).toHaveAttribute("data-step", "advice");
     await expect(gameCountdown).toBeVisible();
     await driveForward(page, () => responsePromise);
   } else if (demoSteps.length) {
-    await expect(gameCountdown).toBeVisible({ timeout: 12_000 });
+    await expect(gameCountdown).toBeVisible({ timeout: tutorialReadTimeout });
     await responsePromise;
   }
 
   await expect(panel).toBeHidden({ timeout: 30_000 });
 }
 
-test("guided tutorial teaches movement, airdrops, map cues, and condition-specific cars", async ({
+test("guided tutorial and solo practice teach movement, airdrops, and map cues", async ({
   page,
 }) => {
-  test.setTimeout(180_000);
+  test.setTimeout(250_000);
   await page.setViewportSize(viewport);
   await driveTutorial(page);
+
+  const practice = await startPractice(page);
+  const status = page.locator("#practice-status");
+  const overview = page.locator("#overview-map");
+  const collected = page.locator("#practice-collected");
+  const response = page.waitForResponse(
+    (response) => response.ok() && isPostTo(response.request(), "/response"),
+    { timeout: 40_000 }
+  );
+  await assertPageLayout(page, "solo practice", ["#practice-status", "#game-canvas"]);
+  await expect(practice).toHaveAttribute("data-peer-count", "0");
+  await expect(page.locator("#other-drivers-legend, #advice-compass, #bonus-display")).toHaveCount(0);
+  await expect(collected).toHaveText("$0.00");
+  await expect(status).toContainText("appeared in yellow", { timeout: 8_000 });
+  await expect(practice).toHaveAttribute("data-visible-zone-mesh-count", "1");
+  await expect(overview).toHaveAttribute("data-active-airdrop-pulse-count", "0");
+
+  // Steering in place at 0.65 rad/s points the car toward both zones.
+  await page.keyboard.down("ArrowRight");
+  await page.waitForTimeout(1_600);
+  await page.keyboard.up("ArrowRight");
+  await expect(status).toHaveText("A likely landing zone appeared in red, beyond the yellow zone.", { timeout: 8_000 });
+  await expect(practice).toHaveAttribute("data-visible-zone-mesh-count", "2");
+  await expect(overview).toHaveAttribute("data-active-airdrop-pulse-count", "0");
+  // Start toward the farther zone before the airdrop appears.
+  await driveForward(page, () => page.waitForTimeout(3_000));
+  await expect(status).toHaveText("An airdrop appeared in the red zone. Drive into the purple cylinder to collect it.", { timeout: 10_000 });
+  await expect(overview).toHaveAttribute("data-active-airdrop-pulse-count", "1");
+  await driveForward(page, () => expect(collected).toHaveText("$0.10", { timeout: 8_000 }));
+  await expect(status).toHaveText("Airdrop collected!");
+  await expect(practice).toHaveAttribute("data-peer-count", "0");
+  const submission = (await response).request().postData();
+  expect(submission).toMatch(/"completed_practice"\s*:\s*true/);
+  expect(submission).toMatch(/"collected_airdrop"\s*:\s*true/);
+  expect(submission).not.toContain('"coin_bonus"');
+  await expect(practice).toBeHidden();
 });
 
 const nextButton = (page) => page.locator("#next-button");
@@ -266,11 +318,19 @@ function isPostTo(request, path) {
   return request.method() === "POST" && new URL(request.url()).pathname === path;
 }
 
-async function leaveTutorial(page) {
+async function startPractice(page) {
   await expect(page.getByRole("heading", { name: "Tutorial finished" })).toBeVisible({
     timeout: stepTimeout,
   });
   await nextButton(page).click({ timeout: stepTimeout });
+  const practice = page.getByLabel("3D solo practice", { exact: true });
+  await expect(practice).toHaveAttribute("data-game-started", "true", { timeout: stepTimeout });
+  return practice;
+}
+
+async function leaveTutorial(page) {
+  const practice = await startPractice(page);
+  await expect(practice).toBeHidden({ timeout: 40_000 });
 }
 
 async function waitForReady(page) {
@@ -287,18 +347,18 @@ async function driveForward(page, until) {
   }
 }
 
-function waitForPresence(page, matchesPose = () => true) {
+function waitForPresence(page, matchesPose = () => true, timeout = stepTimeout) {
   return page.waitForResponse((response) => {
     const request = response.request();
     return response.ok() && isPostTo(request, "/lobby/presence") &&
       matchesPose(request.postDataJSON());
-  }, { timeout: stepTimeout });
+  }, { timeout });
 }
 
 async function exerciseLobby(page) {
   // Only the first arrival must see the lobby; the final arrival may be released
   // by SimpleGrouper before it can send a presence update of its own.
-  const [presence] = await Promise.all([waitForPresence(page), leaveTutorial(page)]);
+  const [presence] = await Promise.all([waitForPresence(page, undefined, 60_000), leaveTutorial(page)]);
   expect(await presence.json()).toEqual({ active: true, peers: {} });
   const lobby = page.locator('#game-canvas[aria-label="3D waiting room"]');
   await expect(lobby).toBeVisible();
@@ -553,7 +613,7 @@ test.describe("Shared Canvas v2 rounds", () => {
 
 test("roof-camera cars appear under Others and resume on reload", async ({ browser }) => {
   test.skip(condition === "asocial" || botCount === 0, "Requires bots in social or live mode.");
-  test.setTimeout(Math.max(360_000, liveSeats * 140_000));
+  test.setTimeout(Math.max(360_000, liveSeats * 190_000));
   const contexts = await Promise.all(
     Array.from({ length: liveSeats }, () => browser.newContext({ viewport }))
   );

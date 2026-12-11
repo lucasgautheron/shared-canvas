@@ -23,7 +23,7 @@ from psynet.trial.static import StaticTrialMaker
 from pydantic import ValidationError
 from sqlalchemy.orm.exc import NoResultFound
 
-from . import driving_bots, game, lobby, policy_advice, tutorial
+from . import driving_bots, game, lobby, policy_advice, practice, tutorial
 
 EXPERIMENT_CONDITION = "social"
 ADVICE_MODE = "individualistic"  # "none", "collective", or "individualistic"
@@ -70,7 +70,7 @@ def _tutorial_finished_page() -> InfoPage:
     content = tags.div()
     with content:
         tags.h2("Tutorial finished")
-        tags.p("The tutorial is finished.")
+        tags.p("Click Next to start a 30-second solo practice round.")
     return InfoPage(content, time_estimate=5)
 
 
@@ -100,8 +100,9 @@ class Exp(psynet.experiment.Experiment):
     timeline = Timeline(
         NoConsent(),
         _introduction_page(),
-        PageMaker(tutorial.tutorial_page, time_estimate=90),
+        PageMaker(tutorial.tutorial_page, time_estimate=130),
         _tutorial_finished_page(),
+        PageMaker(practice.practice_page, time_estimate=practice.PRACTICE_SECONDS),
         SimpleGrouper(
             id_=game.GROUPER_ID,
             group_type=game.GROUP_TYPE,
@@ -153,12 +154,13 @@ class Exp(psynet.experiment.Experiment):
     def test_check_bot(self, bot, **kwargs):
         super().test_check_bot(bot, **kwargs)
         participant = Participant.query.get(bot.id)
-        practice = participant.var.guided_driving_tutorial
-        assert practice["completed_tutorial"]
-        assert practice["completed_steps"] == tutorial.tutorial_steps(
+        guided = participant.var.guided_driving_tutorial
+        assert guided["completed_tutorial"]
+        assert guided["completed_steps"] == tutorial.tutorial_steps(
             show_algorithmic_advice=policy_advice.configured_mode(self.var) != "none",
             show_autonomous_car=self.var.get("bot_count", 0) > 0,
         )
+        assert participant.var.get(practice.PRACTICE_LABEL)["completed_practice"]
         trials = game.GameTrial.query.filter_by(participant_id=bot.id).all()
         assert len(trials) == game.SESSION_TRIALS_PER_PARTICIPANT
         assert len({trial.answer["world_id"] for trial in trials}) == len(trials)

@@ -2,6 +2,14 @@
   margin-top: 0 !important;
   margin-bottom: 0 !important;
 }
+#main-body:has(.tutorial-shell) {
+  padding-top: 1.75rem;
+}
+@media (max-width: 720px) {
+  #main-body:has(.tutorial-shell) {
+    padding-top: 1rem;
+  }
+}
 #timeline-header {
   display: none !important;
 }
@@ -325,19 +333,31 @@
   grid-column: 3;
   grid-row: 4;
 }
-.tutorial-timer {
+.tutorial-cues {
   position: absolute;
   z-index: 3;
-  top: 14px;
-  left: 14px;
+  top: clamp(6px, 2%, 14px);
+  left: clamp(6px, 2%, 14px);
+  max-width: min(18rem, 34%);
+  text-align: left;
+  pointer-events: none;
+}
+.tutorial-action,
+.tutorial-timer {
   width: fit-content;
   margin: 0;
   padding: 0.25rem 0.65rem;
-  border-radius: 999px;
   background: rgba(220, 232, 247, 0.94);
   color: #29496f;
   font-size: 0.9rem;
   font-weight: 800;
+}
+.tutorial-action {
+  margin-bottom: 0.35rem;
+  border-radius: 8px;
+}
+.tutorial-timer {
+  border-radius: 999px;
   font-variant-numeric: tabular-nums;
 }
 .tutorial-timer.hidden {

@@ -20,9 +20,9 @@ def tutorial_steps(
         "movement",
         "overview_map",
         "airdrop",
-        "airplane_sighting",
         "landing_zone_medium",
         "landing_zone_high",
+        "airplane_sighting",
     ]
     has_other_humans = (
         game.has_other_human_drivers()
@@ -133,10 +133,10 @@ class TutorialControl(game.GameAssets, Control):
             },
             "tutorial": {
                 "steps": self.steps,
-                "intro_duration_ms": 5_000,
+                "reading_duration_ms": 10_000,
                 "cue_blink_period_ms": 800,
                 "overview_play_duration_ms": 4_000,
-                "car_demo_duration_ms": 15_000,
+                "car_demo_play_duration_ms": 10_000,
                 "movement_threshold": game.TUTORIAL_MOVEMENT_THRESHOLD,
                 "movement_min_duration_ms": 5_000,
                 "reward_id": reward["id"],
@@ -175,15 +175,16 @@ def tutorial_page(experiment, participant: Participant):
     """Show the condition-aware guided driving tutorial."""
 
     show_autonomous_car = experiment.var.get("bot_count", 0) > 0
+    control = TutorialControl(
+        participant,
+        show_algorithmic_advice=policy_advice.configured_mode(experiment.var) != "none",
+        show_autonomous_car=show_autonomous_car,
+    )
     return ModularPage(
         game.TUTORIAL_PAGE_LABEL,
         "",
-        TutorialControl(
-            participant,
-            show_algorithmic_advice=policy_advice.configured_mode(experiment.var) != "none",
-            show_autonomous_car=show_autonomous_car,
-        ),
+        control,
         save_answer="guided_driving_tutorial",
-        time_estimate=165 if show_autonomous_car else 150,
+        time_estimate=(165 if show_autonomous_car else 150) + 5 * len(control.steps),
         requires_full_page_reload=True,
     )

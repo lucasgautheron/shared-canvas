@@ -51,6 +51,12 @@ export async function activate({ root, config, vars, psynet }) {
   }
   if (canvas.mode === "tutorial") return Game3D.start(canvas).cleanup;
   if (canvas.mode === "lobby") return startLobby(canvas, psynet);
+  if (canvas.mode === "practice") {
+    return Game3D.start({
+      ...canvas,
+      onPracticeComplete: (answer) => psynet.nextPage(answer),
+    }).cleanup;
+  }
 
   const live = psynet.liveGame;
   if (!live.hasGame) return;
