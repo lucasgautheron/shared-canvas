@@ -270,5 +270,8 @@ class Exp(psynet.experiment.Experiment):
                 assert (
                     float(trial["performance_reward"])
                     == answer["coin_bonus"]
-                    == round(game.COIN_BONUS * len(outcome["collections"][seat]), 2)
+                    == round(
+                        sum(entry["bonus"] for entry in outcome["collections"][seat]),
+                        2,
+                    )
                 )

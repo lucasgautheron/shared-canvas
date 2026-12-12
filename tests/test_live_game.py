@@ -1,6 +1,7 @@
 """Scoring, viewer isolation, and lifecycle checks without a running server."""
 
 import importlib
+import json
 import sys
 from pathlib import Path
 
@@ -84,6 +85,38 @@ def test_collection_is_per_player_and_private(game):
             == answer["coin_bonus"]
             == 0.10
         )
+
+
+@pytest.mark.parametrize("legacy_checkpoint", [False, True])
+def test_bonus_cooldown_keeps_valid_collections_in_the_score(game, legacy_checkpoint):
+    original = game.state["targets"]["test-target"]
+    for coin_id in ("fast", "exactly-five-seconds"):
+        game.state["targets"][coin_id] = {**original, "id": coin_id, "end_ms": 20000}
+    game.send(0, collect(), now=GO + 1.5)
+    if legacy_checkpoint:
+        del game.state["bonuses"]
+    game.state = json.loads(json.dumps(game.state))
+
+    # The browser clock is still within its grace window but would pay this early.
+    fast = collect(coin_id="fast", game_time_ms=6600)
+    game.send(0, fast, now=GO + 6.49)
+    assert game.view(0)["collected_coin_ids"] == ["test-target", "fast"]
+    assert game.view(0)["bonus"] == 0.10
+    game.send(1, fast, now=GO + 6.49)
+    assert game.view(1)["bonus"] == 0.10
+
+    # The unpaid collection did not restart the cooldown.
+    game.send(
+        0, collect(coin_id="exactly-five-seconds", game_time_ms=6400), now=GO + 6.5
+    )
+    with pytest.raises(Reject, match="already_awarded"):
+        game.send(0, collect(coin_id="fast", game_time_ms=12000), now=GO + 12)
+
+    entries = game.outcome()["collections"][0]
+    assert [entry["bonus"] for entry in entries] == [0.10, 0.0, 0.10]
+    assert [entry["bonus_on_cooldown"] for entry in entries] == [False, True, False]
+    assert game.answer(0)["collection_count"] == 3
+    assert game.answer(0)["coin_bonus"] == game.view(0)["bonus"] == 0.20
 
 
 @pytest.mark.parametrize(

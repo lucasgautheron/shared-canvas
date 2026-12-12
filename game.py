@@ -54,6 +54,7 @@ SEND_INTERVAL_MS = 100
 DRAW_INTERVAL_MS = 25
 COIN_RADIUS = 10
 COIN_BONUS = 0.10
+BONUS_COOLDOWN_SECONDS = 5
 DEFAULT_REPLAY_TRACK_COUNT = 16
 REPLAY_TRACK_COUNT = 0
 CHASER_TRACK_VISIBLE_MS = 30 * 60 * 1000
@@ -196,14 +197,17 @@ def _distance_to_target(target, x, y):
     return distance
 
 
-def _award_collection(collections, target, x, y, game_time_ms, now_ms):
+def _award_collection(
+    collections, target, x, y, game_time_ms, now_ms, *, bonus=COIN_BONUS
+):
     coin_id = target["id"]
     entry = {
         "coin_id": coin_id,
         "public_coin_id": f"coin-{len(collections) + 1}",
         "x": round(x, 3),
         "y": round(y, 3),
-        "bonus": COIN_BONUS,
+        "bonus": bonus,
+        "bonus_on_cooldown": bonus == 0,
         "game_time_ms": game_time_ms,
         "server_game_time_ms": now_ms,
         "target_start_ms": target["start_ms"],
@@ -211,6 +215,30 @@ def _award_collection(collections, target, x, y, game_time_ms, now_ms):
     }
     collections[coin_id] = entry
     return entry
+
+
+def _collection_bonus(state, player, now_ms):
+    """Apply the payout cooldown to a valid human pickup on the scored clock."""
+    bonuses = state.get("bonuses")
+    if bonuses is None:
+        # Checkpoints from before the cooldown paid every recorded pickup.
+        bonuses = state["bonuses"] = [
+            {
+                "count": len(ledger),
+                "last_paid_ms": max(
+                    (entry["server_game_time_ms"] for entry in ledger.values()),
+                    default=None,
+                ),
+            }
+            for ledger in state["collections"]
+        ]
+    bonus = bonuses[player]
+    last_paid = bonus["last_paid_ms"]
+    if last_paid is not None and now_ms - last_paid < BONUS_COOLDOWN_SECONDS * 1000:
+        return 0.0
+    bonus["last_paid_ms"] = now_ms
+    bonus["count"] += 1
+    return COIN_BONUS
 
 
 class Position(LiveMessage):
@@ -267,7 +295,13 @@ class Collect(LiveMessage):
         if self.coin_id in collections:
             raise Reject("already_awarded")
         entry = _award_collection(
-            collections, target, self.x, self.y, self.game_time_ms, now_ms
+            collections,
+            target,
+            self.x,
+            self.y,
+            self.game_time_ms,
+            now_ms,
+            bonus=_collection_bonus(state, player, now_ms),
         )
         game.record("airdrop_collected", {"player": player, **entry})
 
@@ -300,6 +334,7 @@ class CanvasGame(LiveGame):
             ),
             "targets": {target["id"]: target for target in world["reward_targets"]},
             "collections": [{} for _ in players],
+            "bonuses": [{"count": 0, "last_paid_ms": None} for _ in players],
             "world_id": world["world_id"],
             "session_label": world["session_label"],
             "experiment_condition": settings["condition"],
@@ -352,6 +387,8 @@ class CanvasGame(LiveGame):
         if (bots := state.get("driving_bots")) is not None:
             visible = [*visible, *bots["poses"]]
         collections = state["collections"][player]
+        bonuses = state.get("bonuses")
+        paid_count = len(collections) if bonuses is None else bonuses[player]["count"]
         view = {
             "players": {
                 pose["participant_id"]: {
@@ -372,7 +409,7 @@ class CanvasGame(LiveGame):
                 for pose in visible
             },
             "collected_coin_ids": list(collections),
-            "bonus": round(COIN_BONUS * len(collections), 2),
+            "bonus": round(COIN_BONUS * paid_count, 2),
             "world_id": state["world_id"],
         }
         if bots is not None:
@@ -447,7 +484,7 @@ class CanvasGame(LiveGame):
         }
 
     def performance_reward(self, outcome, reason, player):
-        return round(COIN_BONUS * len(outcome["collections"][player]), 2)
+        return round(sum(entry["bonus"] for entry in outcome["collections"][player]), 2)
 
     def bot(self, view, player, now):
         # Exercise the native recorded-input path in PsyNet's parallel bots.

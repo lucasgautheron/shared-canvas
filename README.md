@@ -150,9 +150,14 @@ collection IDs/count, final pose, bonus and completion status. The native
 game reward is reflected in `trial.performance_reward`; the trial does not
 pay a second bonus.
 
+Every valid pickup counts toward the score. For human participants, a pickup
+less than five seconds of scored game time after their last paid pickup still
+appears in the ledger with `bonus: 0` and `bonus_on_cooldown: true`. It does
+not restart the cooldown. Practice and autonomous-car scores are unchanged.
+
 `realtime_event.session_id` links raw pose and collect messages, their
 acceptance or rejection status, accepted `airdrop_collected` moments and
-checkpoints to the game. Count awards from the outcome or the accepted
+checkpoints to the game. Count pickups from the outcome or the accepted
 moments, not from all attempts. The pre-match lobby's poses are not exported.
 In live rounds, the native session clock includes the "Get ready" pause and countdown.
 The `game_time_ms` values in pose and collection messages count from Go.
