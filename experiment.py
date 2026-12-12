@@ -122,7 +122,7 @@ class Exp(psynet.experiment.Experiment):
     )
 
     timeline = Timeline(
-        hybrid_consent(game.COIN_BONUS) if ENABLE_HYBRID_CONSENT else NoConsent(),
+        hybrid_consent() if ENABLE_HYBRID_CONSENT else NoConsent(),
         *([recaptcha.recaptcha_page()] if ENABLE_RECAPTCHA else []),
         _introduction_page(),
         *(

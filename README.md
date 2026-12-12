@@ -211,7 +211,7 @@ number for each subsequent study. The participant link for study 2 uses
 The public listing describes a driving game where participants collect airdrops.
 Before gameplay, Prolific
 participants see the MAIN Human–AI Hybrid consent from AI Delegation
-(Cornell IRB0149930), with this study's duration, base pay, and airdrop bonus.
+(Cornell IRB0149930), with this study's configured duration and base pay.
 Declining ends the session. Accepting leads to the invisible reCAPTCHA check,
 before the game introduction. Generic and Hotair previews retain their existing
 flow. Review the draft, budget, and deployed flow before publishing on Prolific.

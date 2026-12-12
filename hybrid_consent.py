@@ -19,14 +19,12 @@ class HybridConsentPageMaker(PageMaker, Consent):
     """Mark the delayed page as consent for PsyNet's timeline checks."""
 
 
-def _consent_page(coin_bonus):
+def _consent_page():
     config = get_config()
     template = Markup((ROOT / "templates" / "hybrid_consent.html").read_text(encoding="utf-8"))
     content = template.format(
-        wage=config.get("wage_per_hour"),
         minutes=config.get("prolific_estimated_completion_minutes"),
         payment=config.get("base_payment"),
-        coin_bonus=coin_bonus,
     )
     return ModularPage(
         "consent_choice",
@@ -38,11 +36,11 @@ def _consent_page(coin_bonus):
     )
 
 
-def hybrid_consent(coin_bonus):
+def hybrid_consent():
     """Render the study's configured pay and duration when consent is shown."""
     return Module(
         "consent_irb_nj6",
-        HybridConsentPageMaker(lambda: _consent_page(coin_bonus), time_estimate=60),
+        HybridConsentPageMaker(_consent_page, time_estimate=60),
         conditional(
             f"{CONSENT_VAR}_conditional",
             lambda participant: participant.answer != ACCEPT,

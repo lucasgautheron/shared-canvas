@@ -129,8 +129,9 @@ consent = consent_maker.function()
 assert "Human-AI Hybrid Societies" in consent.prompt.text
 assert "<strong>23</strong>" in consent.prompt.text
 assert "<strong>4.60</strong>" in consent.prompt.text
-assert "$12.00 per hour" in consent.prompt.text
-assert "$0.10 bonus" in consent.prompt.text
+assert "approximately $10 per hour" in consent.prompt.text
+assert "You may also be eligible for a performance-based bonus" in consent.prompt.text
+assert "Each airdrop" not in consent.prompt.text
 assert consent.control.choices == ["I consent", "I do not consent"]
 
 assert config.is_sensitive("recaptcha_secret_key")
