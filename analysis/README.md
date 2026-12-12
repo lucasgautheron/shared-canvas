@@ -25,6 +25,10 @@ and counts come from the server's airdrop ledger. Timing starts at Go.
 Incomplete rounds end at the last recorded time; tutorial and solo practice
 are not scored rounds.
 Atmospheric layers are regenerated from the matching local weather archive.
+Thin lines show the full GPS routes in that archive for drivers who started
+at an unambiguous recorded chaser spawn. The full route is visible throughout
+the GIF, and its color matches the line under the driver's score. No route is
+drawn for a random spawn or for an ambiguous match.
 The GIFs do not recreate private advice or browser-only replay drivers.
 
 ## Optional autonomous car recorder

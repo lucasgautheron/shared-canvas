@@ -15,7 +15,11 @@ from tempfile import NamedTemporaryFile
 
 from PIL import Image, ImageDraw, ImageFont
 
-from session_worlds import build_world_from_session_dir, session_dir_for_label
+from session_worlds import (
+    _load_spotter_tracks,
+    build_world_from_session_dir,
+    session_dir_for_label,
+)
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -307,34 +311,74 @@ def weather_for(world):
     return archive
 
 
-def map_view(world, tracks):
-    """Fit the observed drives without stretching the experiment's projection."""
+@lru_cache(maxsize=10)
+def archived_chaser_routes(label):
+    folder = session_dir_for_label(ROOT / "static", label)
+    return {
+        track["name"]: [(lat, lon) for _, lat, lon, _ in track["points"]]
+        for track in _load_spotter_tracks(folder / "spotters.csv")
+    }
+
+
+def geographic_projection(world):
+    p = world["projection"]
+    center = world["canvas_size"] / 2
+    center_lat = (p["lat_min"] + p["lat_max"]) / 2
+    center_lon = (p["lng_min"] + p["lng_max"]) / 2
+    scale = p["scale"]
+    cos = max(0.2, math.cos(math.radians(p["mid_lat"])))
+
+    def project(lat, lon):
+        return (
+            center + (lon - center_lon) * cos * scale,
+            center - (lat - center_lat) * scale,
+        )
+
+    return project
+
+
+def matching_chaser_routes(world, tracks, archive):
+    """Match recorded starting positions exactly; never guess an unmatched route."""
+    spawns = defaultdict(set)
+    for spot in world.get("spawn_points", []):
+        spawns[(spot["x"], spot["y"])].add(spot["name"])
+    project = geographic_projection(world)
+    routes = {}
+    for driver, track in tracks.items():
+        names = spawns.get(track.at(0), ())
+        if len(names) == 1 and (path := archive.get(next(iter(names)))):
+            routes[driver] = [project(*point) for point in path]
+    return routes
+
+
+def map_view(world, tracks, routes=None):
+    """Fit the observed drives and full routes at the same map scale."""
     canvas = world["canvas_size"]
     points = [xy for track in tracks.values() for xy in track.points] or [
         (canvas / 2, canvas / 2)
     ]
+    if routes:
+        points.extend(point for route in routes.values() for point in route)
     xs, ys = zip(*points)
-    span = min(
-        canvas,
-        max(canvas * 0.30, (max(xs) - min(xs)) * 1.25, (max(ys) - min(ys)) * 1.25),
-    )
-    left = min(canvas - span, max(0, (min(xs) + max(xs) - span) / 2))
-    top = min(canvas - span, max(0, (min(ys) + max(ys) - span) / 2))
+    span = max(canvas * 0.30, 1.25 * max(max(xs) - min(xs), max(ys) - min(ys)))
+    if not routes:
+        span = min(canvas, span)
+    left = (min(xs) + max(xs) - span) / 2
+    top = (min(ys) + max(ys) - span) / 2
+    if not routes:
+        left = min(canvas - span, max(0, left))
+        top = min(canvas - span, max(0, top))
     zoom = (SIZE - 1) / span
     p = world["projection"]
     scale = p["scale"]
     cos = max(0.2, math.cos(math.radians(p["mid_lat"])))
-    center_lat = (p["lat_min"] + p["lat_max"]) / 2
-    center_lon = (p["lng_min"] + p["lng_max"]) / 2
+    project = geographic_projection(world)
 
     def xy(x, y):
         return (x - left) * zoom, (y - top) * zoom
 
     def geo(lat, lon):
-        return xy(
-            canvas / 2 + (lon - center_lon) * cos * scale,
-            canvas / 2 - (lat - center_lat) * scale,
-        )
+        return xy(*project(lat, lon))
 
     image = Image.new("P", (SIZE, SIZE), MAP)
     image.putpalette(PALETTE)
@@ -350,11 +394,11 @@ def map_view(world, tracks):
         30,
     )
     for lat in range(-90, 91):
-        y = geo(lat * spacing, center_lon)[1]
+        y = geo(lat * spacing, p["lng_min"])[1]
         if 0 <= y < SIZE:
             draw.line((0, y, SIZE, y), fill=GRID)
     for lon in range(-180, 181):
-        x = geo(center_lat, lon * spacing)[0]
+        x = geo(p["lat_min"], lon * spacing)[0]
         if 0 <= x < SIZE:
             draw.line((x, 0, x, SIZE), fill=GRID)
     outlines = [[geo(lat, lon) for lat, lon in line] for line in boundaries()]
@@ -368,7 +412,14 @@ def map_view(world, tracks):
 
 def render(path, session, world, tracks, collections, end_ms, fps, speed):
     weather = weather_for(world)
-    base, xy, outlines = map_view(world, tracks)
+    routes = matching_chaser_routes(
+        world, tracks, archived_chaser_routes(world["session_label"]) if weather else {}
+    )
+    base, xy, outlines = map_view(world, tracks, routes)
+    route_colors = {key: 13 + index % 6 for index, key in enumerate(tracks)}
+    route_lines = {
+        key: [xy(*point) for point in route] for key, route in routes.items()
+    }
     sightings = weather.get("storm_points", [])
     zones = [
         (
@@ -381,8 +432,7 @@ def render(path, session, world, tracks, collections, end_ms, fps, speed):
     ]
     drops = world.get("reward_targets", [])
     colors = {
-        key: WHITE if key.startswith("Bot ") else 13 + index % 6
-        for index, key in enumerate(tracks)
+        key: WHITE if key.startswith("Bot ") else route_colors[key] for key in tracks
     }
     status = session["end_reason"] or session["status"]
     font = ImageFont.load_default(size=14)
@@ -407,6 +457,8 @@ def render(path, session, world, tracks, collections, end_ms, fps, speed):
             draw.line(line, fill=BORDER)
         for ring, color in active_zones:
             draw.line([*ring, ring[0]], fill=color, width=2)
+        for key, line in route_lines.items():
+            draw.line(line, fill=route_colors[key], width=1)
         for drop in drops:
             if drop["start_ms"] <= t <= drop["end_ms"]:
                 x, y = xy(drop["x"], drop["y"])
@@ -444,6 +496,8 @@ def render(path, session, world, tracks, collections, end_ms, fps, speed):
             f"{key}: {bisect_right(collections.get(key, []), t)}" for key in tracks
         ]
         footer = 24 * max(1, math.ceil(len(legend) / 6)) + 27
+        if route_lines:
+            footer += 19
         result = Image.new("P", (SIZE, SIZE + HEADER + footer), INK)
         result.putpalette(PALETTE)
         result.paste(image, (0, HEADER))
@@ -471,6 +525,15 @@ def render(path, session, world, tracks, collections, end_ms, fps, speed):
             x, y = 12 + index % 6 * 97, SIZE + HEADER + 6 + index // 6 * 24
             draw.ellipse((x, y + 4, x + 9, y + 13), fill=colors[key])
             draw.text((x + 14, y), text, font=font, fill=TEXT)
+            if key in route_lines:
+                draw.line((x + 14, y + 17, x + 45, y + 17), fill=route_colors[key])
+        if route_lines:
+            draw.text(
+                (12, SIZE + HEADER + footer - 42),
+                "Thin lines: full recorded chaser routes from matching starts",
+                font=font,
+                fill=TEXT,
+            )
         draw.text(
             (12, SIZE + HEADER + footer - 23),
             "Amber: possible zone   Pink: likely zone   Purple: airdrop",

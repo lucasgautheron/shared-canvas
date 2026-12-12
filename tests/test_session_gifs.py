@@ -3,7 +3,14 @@ import json
 
 import pytest
 
-from analysis.session_gifs import load_bot_positions, load_export, map_view, reconstruct
+from analysis.session_gifs import (
+    Track,
+    load_bot_positions,
+    load_export,
+    map_view,
+    matching_chaser_routes,
+    reconstruct,
+)
 
 
 @pytest.mark.parametrize("lead_in", [0, 5, 7])
@@ -121,8 +128,9 @@ def test_replay_alignment_and_export_joins(tmp_path, lead_in):
     assert tracks["Bot 1"].at(500) == (25, 30)
 
 
-def test_policy_basemap_projects_alongside_game_coordinates():
-    world = {
+@pytest.fixture
+def projected_world():
+    return {
         "canvas_size": 640,
         "projection": {
             "scale": 13,
@@ -133,8 +141,39 @@ def test_policy_basemap_projects_alongside_game_coordinates():
             "lng_max": -66,
         },
     }
-    image, xy, outlines = map_view(world, {})
+
+
+def test_policy_basemap_projects_alongside_game_coordinates(projected_world):
+    image, xy, outlines = map_view(projected_world, {})
     assert image.mode == "P"
     assert xy(320, 320) == pytest.approx((299.5, 299.5))
     assert len(outlines) > 10
     assert all(len(line) >= 2 for line in outlines)
+
+
+def test_full_chaser_route_is_drawn_only_for_an_unambiguous_start(projected_world):
+    world = {
+        **projected_world,
+        "spawn_points": [
+            {"x": 320, "y": 320, "name": "matching"},
+            {"x": 420, "y": 420, "name": "a"},
+            {"x": 420, "y": 420, "name": "b"},
+        ],
+    }
+    tracks = {
+        "P1": Track.from_samples([(0, (320, 320)), (1000, (321, 321))], 2000),
+        "P2": Track.from_samples([(1000, (320, 320))], 2000),
+        "Bot 1": Track.from_samples([(0, (320.01, 320))], 2000),
+        "Bot 2": Track.from_samples([(0, (420, 420))], 2000),
+    }
+    full_route = [(37.5, -95.5), (37, -96), (37, -131)]
+    routes = matching_chaser_routes(
+        world, tracks, {"matching": full_route, "a": full_route}
+    )
+    assert routes.keys() == {"P1"}
+    assert len(routes["P1"]) == len(full_route)
+    assert routes["P1"][0] == (320, 320)
+    assert routes["P1"][-1][0] < 0  # The archive can extend beyond the game map.
+    image, xy, _ = map_view(world, tracks, routes)
+    projected = [xy(*point) for point in routes["P1"]]
+    assert all(0 < x < image.width and 0 < y < image.height for x, y in projected)
