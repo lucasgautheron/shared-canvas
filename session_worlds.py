@@ -50,6 +50,22 @@ BROWSER_WORLD_VERSION = (
 )
 
 
+# One cut per weather episode. Keep 05 and 06 on disk for existing exports:
+# their reports are already covered by 02 and 01, respectively.
+SCORED_SESSION_LABELS = frozenset(
+    {
+        "01_2026-06-22T00_00_00Z",
+        "02_2026-06-12T00_00_00Z",
+        "03_2026-06-18T00_00_00Z",
+        "04_2026-05-18T21_30_00Z",
+        "07_2026-06-14T00_30_00Z",
+        "08_2026-04-28T00_00_00Z",
+        "09_2026-06-10T21_30_00Z",
+        "10_2026-05-07T00_00_00Z",
+    }
+)
+
+
 def parse_float(value: Any) -> float | None:
     if value is None or value == "":
         return None
@@ -938,13 +954,28 @@ def load_world_definitions(
     coin_bonus: float,
     include_browser_layers: bool = True,
 ) -> list[dict]:
-    session_dirs = discover_session_dirs(static_root)
-    if not session_dirs:
-        raise RuntimeError(
-            "No streamlined session CSV folders found. Expected folders such "
-            f"as {Path(static_root) / 'streamlined_sessions' / '<session_label>'} "
-            "containing storms.csv, warnings.csv, and tornadoes.csv."
-        )
+    """Load the curated scored catalog, rejecting reused source reports."""
+    available = {}
+    for path in discover_session_dirs(static_root):
+        # Match session_dir_for_label's lookup order for browser assets and exports.
+        available.setdefault(path.name, path)
+    if missing := SCORED_SESSION_LABELS - available.keys():
+        raise RuntimeError(f"Missing scored session archives: {sorted(missing)}")
+    session_dirs = [available[label] for label in sorted(SCORED_SESSION_LABELS)]
+    report_owners: dict[str, str] = {}
+    for path in session_dirs:
+        for row in _read_csv(path / "tornadoes.csv"):
+            report_id = (row.get("report_id") or "").strip()
+            if not report_id:
+                raise RuntimeError(
+                    f"Missing source report_id in {path / 'tornadoes.csv'}"
+                )
+            owner = report_owners.setdefault(report_id, path.name)
+            if owner != path.name:
+                raise RuntimeError(
+                    f"Source report {report_id!r} appears in scored sessions "
+                    f"{owner!r} and {path.name!r}. Keep only one cut of the episode."
+                )
     return [
         build_world_from_session_dir(
             session_dir,

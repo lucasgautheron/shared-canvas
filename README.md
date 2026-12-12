@@ -61,6 +61,11 @@ replay tracks. In live rounds, once every driver's game page is ready, a
 short "Get ready" pause and a shared five-second countdown run before the
 three-minute scored clock starts.
 
+Each group plays four different scored weather episodes. The scored catalog in
+`session_worlds.py` uses one archive cut per episode and rejects reused source
+report IDs. Cuts `05` and `06` overlap `02` and `01`, respectively; they remain
+on disk so earlier pilot exports can still be replayed.
+
 `ENABLE_TUTORIAL_AND_PRACTICE` in `experiment.py` defaults to `True`. Set it
 to `False` to skip both in a preview, and keep it enabled for data collection.
 

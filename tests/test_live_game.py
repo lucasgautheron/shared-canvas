@@ -544,6 +544,38 @@ def test_forecast_can_guide_far_car_but_not_before_issue_or_after_an_empty_issue
     assert advice["targets"] == [None]
 
 
+def test_scored_nodes_use_only_canonical_weather_sessions():
+    nodes = canvas.get_world_nodes()
+    labels = {node.definition["session_label"] for node in nodes}
+    assert len(labels) == len(nodes) == 8
+    assert {"01_2026-06-22T00_00_00Z", "02_2026-06-12T00_00_00Z"} <= labels
+    assert labels.isdisjoint({"05_2026-06-11T22_15_00Z", "06_2026-06-21T22_15_00Z"})
+    windows = sorted(
+        (node.definition["raw_time_min_ms"], node.definition["raw_time_max_ms"])
+        for node in nodes
+    )
+    assert all(end <= start for (_, end), (start, _) in zip(windows, windows[1:]))
+
+
+def test_scored_catalog_rejects_shared_source_reports(tmp_path, monkeypatch):
+    worlds = importlib.import_module(f"{ROOT.name}.session_worlds")
+    monkeypatch.setattr(worlds, "SCORED_SESSION_LABELS", {"session-a", "session-b"})
+    for label in sorted(worlds.SCORED_SESSION_LABELS):
+        folder = tmp_path / "streamlined_sessions" / label
+        folder.mkdir(parents=True)
+        (folder / "tornadoes.csv").write_text("report_id\nshared-report\n")
+
+    with pytest.raises(RuntimeError, match="shared-report.*session-a.*session-b"):
+        worlds.load_world_definitions(
+            static_root=tmp_path,
+            canvas_size=640,
+            trial_seconds=180,
+            coin_radius=10,
+            coin_bonus=0.1,
+            include_browser_layers=False,
+        )
+
+
 def test_every_bundled_round_has_causal_server_forecast_tables():
     advice = canvas.policy_advice
     worlds = importlib.import_module(f"{ROOT.name}.session_worlds")
